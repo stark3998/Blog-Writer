@@ -53,6 +53,9 @@ locals {
       BW_SITE_HOSTS            = join(",", var.site_hosts)
       BW_SITE_UPSTREAM         = local.site_upstream
       BW_PUBLISH_SITE_UPSTREAM = local.site_upstream
+      # Once a publish or unpublish is verified, the publish job tells IndexNow
+      # which pages changed, with the key the portfolio serves (INDEXNOW_KEY).
+      BW_PUBLISH_INDEXNOW_KEY = local.indexnow_key
       } : {
       BW_PUBLISH_PORTFOLIO_REPOSITORY = "${local.portfolio_owner}/${var.portfolio_repo}"
       BW_PUBLISH_PORTFOLIO_REF        = var.portfolio_branch
@@ -75,17 +78,34 @@ locals {
 
   # The portfolio container: read-only data access with its own identity, no
   # secrets. It binds 127.0.0.1 (PORTFOLIO_BIND), so only this replica reaches it.
-  portfolio_env = {
-    AZURE_CLIENT_ID      = azurerm_user_assigned_identity.this["portfolio_build"].client_id
-    COSMOS_ENDPOINT      = local.cosmos_endpoint
-    COSMOS_DATABASE      = var.cosmos_database_name
-    COSMOS_CONTAINER     = local.portfolio_cosmos_container
-    BLOB_ENDPOINT        = azurerm_storage_account.this.primary_blob_endpoint
-    BLOB_CONTAINER       = azurerm_storage_container.this["published"].name
-    NEXT_PUBLIC_SITE_URL = local.site_origin
-    PORTFOLIO_BIND       = "127.0.0.1"
-    PORT                 = tostring(var.portfolio_port)
-  }
+  portfolio_env = merge(
+    {
+      AZURE_CLIENT_ID      = azurerm_user_assigned_identity.this["portfolio_build"].client_id
+      COSMOS_ENDPOINT      = local.cosmos_endpoint
+      COSMOS_DATABASE      = var.cosmos_database_name
+      COSMOS_CONTAINER     = local.portfolio_cosmos_container
+      BLOB_ENDPOINT        = azurerm_storage_account.this.primary_blob_endpoint
+      BLOB_CONTAINER       = azurerm_storage_container.this["published"].name
+      NEXT_PUBLIC_SITE_URL = local.site_origin
+      PORTFOLIO_BIND       = "127.0.0.1"
+      PORT                 = tostring(var.portfolio_port)
+    },
+    # The IndexNow key file: the portfolio serves the key at
+    # https://<site host>/<key>.txt (the app pings with the same key).
+    local.site_enabled ? { INDEXNOW_KEY = local.indexnow_key } : {},
+  )
+}
+
+# The site's IndexNow key (site_hosts only): 16 random bytes, 32 hex characters,
+# set on both containers (INDEXNOW_KEY and BW_PUBLISH_INDEXNOW_KEY). The key is
+# public by design: the portfolio serves it to anyone at /<key>.txt, and search
+# engines fetch it from there to check that whoever pings them for the host
+# controls the site. It is not a credential, so it is a plain environment
+# variable rather than a Key Vault secret, and Terraform state holding it is
+# fine. Rotate: terraform apply -replace='random_id.indexnow_key[0]'.
+resource "random_id" "indexnow_key" {
+  count       = local.site_enabled ? 1 : 0
+  byte_length = 16
 }
 
 resource "azurerm_container_app" "app" {

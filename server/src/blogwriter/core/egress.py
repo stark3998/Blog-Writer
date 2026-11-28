@@ -23,11 +23,15 @@ Every fetch of a URL that did not come from our own configuration goes through
    deflate are decoded here with a bounded decoder, so a compression bomb stops at the cap),
    and one total deadline of 15 s covering DNS, every hop and the body.
 
-Only ``GET`` exists. No cookies, credentials or proxies (``HTTP(S)_PROXY`` and ``.netrc`` are
-ignored) ever reach the wire, and callers may set only a few content-negotiation headers.
+Two methods exist: ``GET`` (:meth:`SafeHttpClient.get`) and a JSON ``POST``
+(:meth:`SafeHttpClient.post_json`, for configured endpoints that take a JSON body, such as
+IndexNow). A ``POST`` goes through steps 1-3 and 5 like a ``GET`` but **never follows a
+redirect** (the 3xx is returned), so its body only ever reaches the URL it was addressed to. No
+cookies, credentials or proxies (``HTTP(S)_PROXY`` and ``.netrc`` are ignored) ever reach the
+wire, and callers may set only a few content-negotiation headers (``GET``) or none (``POST``).
 Failures raise an :class:`EgressError` subclass with a stable ``reason``; messages never contain
-the URL or any fetched content. Log lines carry only status, byte and hop counts, the reason and
-the duration.
+the URL, a request body or any fetched content. Log lines carry only the method, status, byte
+and hop counts, the reason and the duration.
 
 Build one :class:`SafeHttpClient` per process and share it: it holds no per-request state and
 loads the CA bundle once. Tests inject a fake :class:`Resolver` and a ``transport_factory``
@@ -41,6 +45,7 @@ import asyncio
 import contextlib
 import functools
 import ipaddress
+import json
 import logging
 import re
 import socket
@@ -62,6 +67,7 @@ from typing import Final, Protocol, cast, override, runtime_checkable
 
 import httpcore
 import httpx
+from pydantic import JsonValue
 
 from blogwriter.core.logging import register_log_fields
 
@@ -72,6 +78,8 @@ __all__ = [
     "DEFAULT_PORTS",
     "DEFAULT_TIMEOUT_SECONDS",
     "DEFAULT_USER_AGENT",
+    "JSON_CONTENT_TYPE",
+    "MAX_POST_BYTES",
     "REDIRECT_STATUSES",
     "EgressBlockedError",
     "EgressError",
@@ -108,6 +116,10 @@ REDIRECT_STATUSES: Final = frozenset({301, 302, 303, 307, 308})
 ALLOWED_REQUEST_HEADERS: Final = frozenset(
     {"accept", "accept-language", "if-modified-since", "if-none-match"}
 )
+#: Largest body :meth:`SafeHttpClient.post_json` sends (the payload as UTF-8 JSON).
+MAX_POST_BYTES: Final = 256 * 1024
+#: The ``Content-Type`` of every :meth:`SafeHttpClient.post_json` request.
+JSON_CONTENT_TYPE: Final = "application/json; charset=utf-8"
 MAX_URL_CHARS: Final = 8192
 
 _SCHEME_PORTS: Final[Mapping[str, int]] = {"http": 80, "https": 443}
@@ -670,6 +682,20 @@ class _Progress:
     redirects: int = 0
 
 
+@dataclass(frozen=True, slots=True)
+class _Outgoing:
+    """The request sent on every hop: method, headers, body, and whether redirects are followed
+    (never with a body, so it cannot be re-sent to a URL it was not addressed to)."""
+
+    method: str
+    headers: Mapping[str, str]
+    content: bytes | None = field(default=None, repr=False)
+
+    @property
+    def follows_redirects(self) -> bool:
+        return self.content is None
+
+
 def _redirect_location(response: httpx.Response) -> str | None:
     if response.status_code not in REDIRECT_STATUSES:
         return None
@@ -696,7 +722,8 @@ def _transport_reason(error: httpx.TransportError) -> str:
 
 
 class SafeHttpClient:
-    """The one way to fetch an untrusted URL (feeds, owner-supplied URLs, images).
+    """The one way to fetch an untrusted URL (feeds, owner-supplied URLs, images), and the way
+    to POST JSON to a configured endpoint (IndexNow) under the same policy.
 
     See the module documentation for the policy. Instances are safe to share between tasks.
     """
@@ -756,7 +783,42 @@ class SafeHttpClient:
         decoding failures raise (:class:`EgressError` subclasses).
         """
         limit = self._limit(max_bytes)
-        request_headers = self._request_headers(headers)
+        outgoing = _Outgoing("GET", self._request_headers(headers))
+        return await self._send(url, outgoing, allow_http=allow_http, limit=limit)
+
+    async def post_json(
+        self,
+        url: str,
+        payload: Mapping[str, JsonValue],
+        *,
+        max_bytes: int | None = None,
+    ) -> EgressResponse:
+        """``POST`` ``payload`` as JSON to ``url`` under the egress policy; return the response.
+
+        For configured endpoints that take a JSON body (IndexNow). The URL policy, DNS vetting,
+        pinning, caps and deadline of :meth:`get` apply (``https`` only). The body is the
+        payload as compact UTF-8 JSON (:data:`JSON_CONTENT_TYPE`, at most
+        :data:`MAX_POST_BYTES`); no caller headers. A redirect is **never followed**: the 3xx is
+        returned, so the body only ever reaches ``url``. Any status is returned; failures raise
+        as for :meth:`get`. ``ValueError`` (without the payload in it) when the payload is not
+        JSON or too large.
+        """
+        limit = self._limit(max_bytes)
+        try:
+            text = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        except (TypeError, ValueError):
+            raise ValueError("the payload must be JSON") from None
+        body = text.encode("utf-8")
+        if len(body) > MAX_POST_BYTES:
+            raise ValueError(f"the payload must be at most {MAX_POST_BYTES} bytes as JSON")
+        headers = {**self._request_headers(None), "content-type": JSON_CONTENT_TYPE}
+        outgoing = _Outgoing("POST", headers, body)
+        return await self._send(url, outgoing, allow_http=False, limit=limit)
+
+    async def _send(
+        self, url: str, outgoing: _Outgoing, *, allow_http: bool, limit: int
+    ) -> EgressResponse:
+        """One request under the total deadline, with its errors mapped and logged."""
         started = time.perf_counter()
         progress = _Progress()
         try:
@@ -764,8 +826,8 @@ class SafeHttpClient:
                 async with asyncio.timeout(self._timeout):
                     response = await self._follow(
                         url,
+                        outgoing,
                         allow_http=allow_http,
-                        headers=request_headers,
                         limit=limit,
                         progress=progress,
                     )
@@ -777,6 +839,7 @@ class SafeHttpClient:
             _logger.warning(
                 "egress_failed",
                 extra={
+                    "method": outgoing.method,
                     "reason": exc.reason,
                     "redirects": progress.redirects,
                     "duration_ms": _elapsed_ms(started),
@@ -786,6 +849,7 @@ class SafeHttpClient:
         _logger.info(
             "egress_fetch",
             extra={
+                "method": outgoing.method,
                 "status": response.status,
                 "redirects": response.redirects,
                 "size_bytes": len(response.content),
@@ -819,9 +883,9 @@ class SafeHttpClient:
     async def _follow(
         self,
         url: str,
+        outgoing: _Outgoing,
         *,
         allow_http: bool,
-        headers: Mapping[str, str],
         limit: int,
         progress: _Progress,
     ) -> EgressResponse:
@@ -833,12 +897,16 @@ class SafeHttpClient:
             transport = self._transport_factory(target)
             try:
                 request = httpx.Request(
-                    "GET", current, headers=headers, extensions={"timeout": timeouts}
+                    outgoing.method,
+                    current,
+                    headers=outgoing.headers,
+                    content=outgoing.content,
+                    extensions={"timeout": timeouts},
                 )
                 response = await transport.handle_async_request(request)
                 response.request = request
                 try:
-                    location = _redirect_location(response)
+                    location = _redirect_location(response) if outgoing.follows_redirects else None
                     if location is None:
                         content = await _read_body(response, limit)
                         return EgressResponse(

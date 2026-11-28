@@ -16,10 +16,12 @@ from blogwriter.db import Store
 from blogwriter.domain.articles import Article
 from blogwriter.domain.docstore import read_doc
 from blogwriter.domain.states import ArticleStatus
+from blogwriter.publish.indexnow import INDEXNOW_ENDPOINT
 from blogwriter.publish.portfolio import PortfolioError
 from blogwriter.publish.settings import PublishSettings
 from blogwriter.publish.site import LocalSiteClient
 from blogwriter.publish.testing import (
+    TEST_INDEXNOW_KEY,
     PublishHarness,
     make_harness,
     make_publish_settings,
@@ -154,6 +156,34 @@ async def test_publish_revalidates_the_site_and_verifies_without_github(
     assert stored.publish.live
     assert stored.publish.url == f"https://site.test/blog/{SLUG}"
     assert stored.publish.portfolio_run_id is None
+
+
+async def test_a_verified_publish_pings_indexnow_through_the_egress_helper(
+    harness: PublishHarness,
+) -> None:
+    harness.set_settings(local_settings(indexnow_key=TEST_INDEXNOW_KEY))
+    services = harness.services
+    article = await seed_article(services)
+    job_id = await approve(harness, article.id)
+    services.clock.set(MONDAY)
+    job = await harness.run_job(job_id)
+    assert job.status == "succeeded", job.error
+    ((url, body),) = harness.portfolio.posted
+    assert url == INDEXNOW_ENDPOINT
+    assert body == {
+        "host": "site.test",
+        "key": TEST_INDEXNOW_KEY,
+        "keyLocation": f"https://site.test/{TEST_INDEXNOW_KEY}.txt",
+        "urlList": [
+            f"https://site.test/blog/{SLUG}",
+            "https://site.test/blog",
+            "https://site.test/sitemap.xml",
+            "https://site.test/topics/agents",
+        ],
+    }
+    assert site_of(harness).revalidated == [[SLUG]]  # verified on the site in this replica
+    assert harness.portfolio.site_requests == []
+    assert harness.portfolio.calls == []
 
 
 async def test_publish_waits_for_the_new_version_on_the_site(harness: PublishHarness) -> None:

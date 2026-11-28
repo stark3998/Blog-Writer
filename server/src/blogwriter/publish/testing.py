@@ -2,11 +2,12 @@
 
 - :class:`FakePortfolio`: the portfolio's GitHub Actions API (an ``httpx.MockTransport``
   handler behind the real :class:`~blogwriter.publish.portfolio.PortfolioClient`) and the
-  portfolio site itself (an ``HttpGetter`` for ``services.egress``). A dispatched run concludes
-  after ``polls_to_complete`` status reads; a successful run **builds the site** from the
+  portfolio site itself (``services.egress``). A dispatched run concludes after
+  ``polls_to_complete`` status reads; a successful run **builds the site** from the
   ``published-blogs`` documents stored at that moment, so verification only succeeds once a
   build has deployed the new version (the ``bw-updated-at`` marker, as portfolio PR B renders
-  it).
+  it). IndexNow (``post_json`` to :data:`~blogwriter.publish.indexnow.INDEXNOW_ENDPOINT`)
+  answers 200 until a test sets other replies; ``posted`` records each request.
 - :func:`make_publish_settings`: :class:`PublishSettings` from arguments only (the process
   environment is ignored), configured for the fakes by default.
 - :func:`seed_article`: an article ready to approve or publish (complete metadata, a body with a
@@ -63,6 +64,7 @@ from blogwriter.domain.testing import (
 )
 from blogwriter.jobs import Job, JobRegistry, JobRunner
 from blogwriter.jobs.testing import eventually, fast_settings
+from blogwriter.publish.indexnow import INDEXNOW_ENDPOINT
 from blogwriter.publish.jobs import PublishRuntime, register_jobs
 from blogwriter.publish.portfolio import PortfolioClient
 from blogwriter.publish.routes import get_router
@@ -73,6 +75,7 @@ __all__ = [
     "IMAGE_NAME",
     "IMAGE_SRC",
     "SITE",
+    "TEST_INDEXNOW_KEY",
     "TEST_TOKEN",
     "FakePortfolio",
     "FakeRun",
@@ -90,6 +93,8 @@ __all__ = [
 
 SITE: Final = "https://site.test"
 TEST_TOKEN: Final = "test-only-portfolio-token-0123456789"  # noqa: S105 - a fake for tests
+TEST_INDEXNOW_KEY: Final = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+"""An IndexNow key for tests (``make_publish_settings(indexnow_key=TEST_INDEXNOW_KEY)``)."""
 IMAGE_PNG: Final = png_bytes(64, 32, "#335577")
 IMAGE_NAME: Final = f"uploads/2026-11/{sha256_hex(IMAGE_PNG)}.png"
 IMAGE_SRC: Final = f"/api/media/{IMAGE_NAME}"
@@ -184,6 +189,7 @@ class FakePortfolio(StaticHttp):
         self.builds = 0
         self.site_requests: list[str] = []
         self._next_id = 1000
+        self.set_post_replies(INDEXNOW_ENDPOINT, 200)
 
     # -- GitHub --------------------------------------------------------------------------------
 

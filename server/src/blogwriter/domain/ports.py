@@ -23,7 +23,7 @@ attribute       type                                       set by
 ``ai``          :class:`ModelRunner` | None                main ``AILifecycle`` (``AIRouter``)
 ``clock``       ``Clock``                                  integrator (``SystemClock``)
 ``notifier``    :class:`Notifier`                          integrator (web push or a null notifier)
-``egress``      :class:`HttpGetter`                        integrator (``SafeHttpClient``)
+``egress``      :class:`EgressClient`                      integrator (``SafeHttpClient``)
 ``embedder``    :class:`Embedder` | None                   integrator (``RouterEmbedder``)
 ``blobs``       :class:`BlobStore` | None                  storage lifecycle
 ``fetcher``     :class:`PageFetcher` | None                research lifecycle
@@ -73,10 +73,12 @@ __all__ = [
     "BlobStore",
     "BlobStoreUnavailable",
     "ConfidentialityClassifier",
+    "EgressClient",
     "Embedder",
     "FetchRefused",
     "FetchedPage",
     "HttpGetter",
+    "HttpPoster",
     "ImageGenerator",
     "JobQueue",
     "ModelRunner",
@@ -300,6 +302,23 @@ class HttpGetter(Protocol):
     ) -> EgressResponse: ...
 
 
+class HttpPoster(Protocol):
+    """The egress helper's JSON ``POST`` for configured endpoints such as IndexNow
+    (``blogwriter.core.egress.SafeHttpClient`` satisfies it; redirects are never followed)."""
+
+    async def post_json(
+        self,
+        url: str,
+        payload: Mapping[str, JsonValue],
+        *,
+        max_bytes: int | None = None,
+    ) -> EgressResponse: ...
+
+
+class EgressClient(HttpGetter, HttpPoster, Protocol):
+    """``services.egress``: the egress helper, ``GET`` and JSON ``POST``."""
+
+
 # --------------------------------------------------------------------------------------------
 # Rendering (adapter over blogwriter.render)
 # --------------------------------------------------------------------------------------------
@@ -492,7 +511,7 @@ class Services(Protocol):
     @property
     def notifier(self) -> Notifier: ...
     @property
-    def egress(self) -> HttpGetter: ...
+    def egress(self) -> EgressClient: ...
     @property
     def ai(self) -> ModelRunner | None: ...
     @property
@@ -545,8 +564,8 @@ class StateServices:
         return cast(Notifier, self._required("notifier"))
 
     @property
-    def egress(self) -> HttpGetter:
-        return cast(HttpGetter, self._required("egress"))
+    def egress(self) -> EgressClient:
+        return cast(EgressClient, self._required("egress"))
 
     @property
     def ai(self) -> ModelRunner | None:

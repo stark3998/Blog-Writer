@@ -24,6 +24,7 @@ It also generates images (``generate_image``, the ``ImageGenerator`` port) from 
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import io
 import math
@@ -555,11 +556,17 @@ class StaticPageFetcher:
 
 
 class StaticHttp:
-    """An :class:`~blogwriter.domain.ports.HttpGetter` with canned responses by URL."""
+    """An :class:`~blogwriter.domain.ports.EgressClient` with canned responses by URL: ``GET``
+    answers from :attr:`responses`, JSON ``POST`` from :attr:`post_replies`."""
 
     def __init__(self, responses: Mapping[str, EgressResponse] | None = None) -> None:
         self.responses: dict[str, EgressResponse] = dict(responses or {})
         self.requested: list[str] = []
+        self.post_replies: dict[str, list[EgressResponse | Exception]] = {}
+        """Per URL, what :meth:`post_json` answers, in order (the last one repeats; an exception
+        is raised). A URL without replies answers 404."""
+        self.posted: list[tuple[str, dict[str, JsonValue]]] = []
+        """``(url, payload)`` of every :meth:`post_json` call, in order."""
 
     def add(
         self, url: str, content: bytes, *, status: int = 200, content_type: str = "text/html"
@@ -582,6 +589,33 @@ class StaticHttp:
         if response is None:
             return EgressResponse(url=url, status=404, content_type="text/plain", content=b"")
         return response
+
+    def set_post_replies(self, url: str, *replies: int | Exception) -> None:
+        """Answer ``post_json(url, ...)`` with these statuses (empty bodies) or raise these
+        exceptions, in order; the last one repeats."""
+        self.post_replies[url] = [
+            reply
+            if isinstance(reply, Exception)
+            else EgressResponse(url=url, status=reply, content_type="text/plain", content=b"")
+            for reply in replies
+        ]
+
+    async def post_json(
+        self,
+        url: str,
+        payload: Mapping[str, JsonValue],
+        *,
+        max_bytes: int | None = None,
+    ) -> EgressResponse:
+        await asyncio.sleep(0)
+        self.posted.append((url, copy.deepcopy(dict(payload))))
+        queue = self.post_replies.get(url)
+        if not queue:
+            return EgressResponse(url=url, status=404, content_type="text/plain", content=b"")
+        reply = queue.pop(0) if len(queue) > 1 else queue[0]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
 
 
 # --------------------------------------------------------------------------------------------

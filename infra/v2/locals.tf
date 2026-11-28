@@ -210,6 +210,10 @@ locals {
   site_upstream = "http://127.0.0.1:${var.portfolio_port}"
   site_origin   = local.site_enabled ? "https://${var.site_hosts[0]}" : var.publish_site_origin
 
+  # The site's IndexNow key (random_id.indexnow_key in containerapp.tf); null
+  # without site_hosts.
+  indexnow_key = one(random_id.indexnow_key[*].hex)
+
   # ---------------------------------------------------------------------------
   # Storage
   # ---------------------------------------------------------------------------

@@ -8,13 +8,13 @@ from datetime import timedelta
 import pytest
 from fastapi import FastAPI
 from PIL import Image
-from pydantic import BaseModel
+from pydantic import BaseModel, JsonValue
 from pypdf import PdfReader
 
 from blogwriter.ai.policy import PolicyViolation
 from blogwriter.ai.router import AIRouter, Finished
 from blogwriter.ai.types import Message, Request, Sensitivity, Task, TextDelta, WebSearchTool
-from blogwriter.core.egress import SafeHttpClient
+from blogwriter.core.egress import EgressTransportError, SafeHttpClient
 from blogwriter.db import MemoryStore, Store
 from blogwriter.domain.common import review_only_reasons
 from blogwriter.domain.confidentiality import AiUseNotConfirmed
@@ -22,6 +22,7 @@ from blogwriter.domain.ports import (
     BlobExists,
     BlobNotFound,
     ConfidentialityClassifier,
+    EgressClient,
     FetchRefused,
     HttpGetter,
     JobQueue,
@@ -70,6 +71,14 @@ def _egress_client_is_an_http_getter(client: SafeHttpClient) -> HttpGetter:
     return client
 
 
+def _egress_client_is_an_egress_client(client: SafeHttpClient) -> EgressClient:
+    return client
+
+
+def _static_http_is_an_egress_client(fake: StaticHttp) -> EgressClient:
+    return fake
+
+
 def _fakes_are_services(fake: FakeServices, live: StateServices) -> tuple[Services, Services]:
     return fake, live
 
@@ -82,6 +91,8 @@ def test_conformance_functions_exist() -> None:
     assert callable(_router_is_a_model_runner)
     assert callable(_jobs_service_is_a_job_queue)
     assert callable(_egress_client_is_an_http_getter)
+    assert callable(_egress_client_is_an_egress_client)
+    assert callable(_static_http_is_an_egress_client)
     assert callable(_fakes_are_services)
     assert callable(_fake_classifier_is_a_classifier)
 
@@ -296,6 +307,24 @@ async def test_static_http() -> None:
     assert (await http.get("https://example.com/feed")).content == b"<rss/>"
     assert (await http.get("https://example.com/other")).status == 404
     assert http.requested == ["https://example.com/feed", "https://example.com/other"]
+
+
+async def test_static_http_posts() -> None:
+    http = StaticHttp()
+    url = "https://example.com/indexnow"
+    http.set_post_replies(url, 503, EgressTransportError("connect_failed"), 200)
+    urls: list[JsonValue] = ["https://example.com/a"]
+    payload: dict[str, JsonValue] = {"urlList": urls}
+    assert (await http.post_json(url, payload)).status == 503
+    with pytest.raises(EgressTransportError):
+        await http.post_json(url, payload)
+    assert (await http.post_json(url, payload)).status == 200
+    assert (await http.post_json(url, payload)).status == 200  # the last reply repeats
+    assert (await http.post_json("https://example.com/other", payload)).status == 404
+    urls.append("https://example.com/b")  # the recorded payloads are deep copies
+    assert http.posted[0][1] == {"urlList": ["https://example.com/a"]}
+    assert [posted for posted, _ in http.posted] == [url] * 4 + ["https://example.com/other"]
+    assert http.requested == []  # POSTs are not GETs
 
 
 async def test_fake_render_service_returns_real_files() -> None:

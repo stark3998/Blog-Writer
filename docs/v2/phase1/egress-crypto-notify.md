@@ -14,7 +14,7 @@ No new dependencies. Everything uses pinned packages: `cryptography`, `httpx`/`h
 | Module | Use it for |
 |---|---|
 | `core.crypto` | `TokenVault` (`encrypt`, `decrypt`, `needs_rotation`, `reencrypt`, `primary_kid`, `kids`, `from_settings`), `VaultSettings` (`BW_VAULT_`), `VaultError` (`.reason`), `key_id(token)`, `parse_key_ring(spec)`, `generate_key()` |
-| `core.egress` | `SafeHttpClient.get(url, *, allow_http=False, headers=None, max_bytes=None) -> EgressResponse`; errors `EgressError` > `EgressBlockedError`, `EgressRedirectError`, `EgressTooLargeError`, `EgressTimeoutError`, `EgressTransportError`, `EgressResponseError`; `blocked_reason(ip)`; `Resolver`, `SystemResolver`, `PinnedTarget`, `pinned_transport`, `TransportFactory` |
+| `core.egress` | `SafeHttpClient.get(url, *, allow_http=False, headers=None, max_bytes=None) -> EgressResponse`; `SafeHttpClient.post_json(url, payload, *, max_bytes=None) -> EgressResponse` (JSON body for configured endpoints such as IndexNow, `https` only, never follows a redirect); errors `EgressError` > `EgressBlockedError`, `EgressRedirectError`, `EgressTooLargeError`, `EgressTimeoutError`, `EgressTransportError`, `EgressResponseError`; `blocked_reason(ip)`; `Resolver`, `SystemResolver`, `PinnedTarget`, `pinned_transport`, `TransportFactory` |
 | `notify` (package root, light) | `emit_alert`, `AlertKind`, `ALERT_KINDS`, `ALERT_EVENT`, `NotificationPayload`, `PushSubscription`, `SubscriptionRepo`, `MemorySubscriptionRepo`, `PUSH_SERVICE_HOSTS`, `NotifySettings`, `NotifyConfigError`, `load_vapid_private_key` |
 | `notify.webpush` (imports `pywebpush`) | `WebPushNotifier` (`send`, `notify_all`, `application_server_key`, `from_settings`), `DeliveryReceipt`, `new_push_session`, `WebPushFunction` |
 

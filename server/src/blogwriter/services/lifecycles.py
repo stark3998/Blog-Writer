@@ -29,7 +29,7 @@ from blogwriter.core.egress import SafeHttpClient
 from blogwriter.core.logging import describe_exception
 from blogwriter.db import Store
 from blogwriter.domain.ports import (
-    HttpGetter,
+    EgressClient,
     Notifier,
     ScheduleProvider,
     Services,
@@ -92,7 +92,7 @@ class CoreServicesLifecycle:
         self,
         *,
         clock: Clock | None = None,
-        egress: HttpGetter | None = None,
+        egress: EgressClient | None = None,
         vault_settings: VaultSettings | None = None,
         notify_settings: NotifySettings | None = None,
         webpush: WebPushFunction | None = None,

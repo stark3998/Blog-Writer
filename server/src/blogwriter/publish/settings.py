@@ -25,6 +25,11 @@
 ``BW_PUBLISH_BUILD_TIMEOUT_SECONDS`` (1800), ``BW_PUBLISH_VERIFY_TIMEOUT_SECONDS`` (900),
 ``BW_PUBLISH_POLL_SECONDS`` (20)
     How long the publish job waits for the build and for the live page, and how often it asks.
+``BW_PUBLISH_INDEXNOW_KEY`` (unset)
+    The site's IndexNow key: 8-128 letters, digits and dashes, the value the portfolio serves at
+    ``<site origin>/<key>.txt`` (its ``INDEXNOW_KEY``). Set: once a publish or unpublish is
+    verified, the job tells IndexNow which pages changed (:mod:`blogwriter.publish.indexnow`,
+    best effort). Public by design, but never logged. Unset: no pings.
 
 Unset portfolio settings are safe: approval still works, a publish job stops in a waiting state
 with an alert (it never fails silently), unpublish and staging previews answer 503
@@ -58,6 +63,7 @@ _REPOSITORY_RE: Final = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-
 _WORKFLOW_RE: Final = re.compile(r"[0-9]{1,20}|[A-Za-z0-9][A-Za-z0-9._-]{0,150}\.ya?ml")
 _REF_RE: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
 _TOKEN_RE: Final = re.compile(r"[\x21-\x7e]{20,255}")
+_INDEXNOW_KEY_RE: Final = re.compile(r"[A-Za-z0-9-]{8,128}")
 
 
 class PublishSettings(BaseSettings):
@@ -82,6 +88,7 @@ class PublishSettings(BaseSettings):
     build_timeout_seconds: float = Field(default=1800.0, gt=0, le=6 * 3600)
     verify_timeout_seconds: float = Field(default=900.0, gt=0, le=6 * 3600)
     poll_seconds: float = Field(default=20.0, gt=0, le=600)
+    indexnow_key: SecretStr | None = None
 
     @field_validator("portfolio_repository")
     @classmethod
@@ -120,6 +127,16 @@ class PublishSettings(BaseSettings):
         if not _TOKEN_RE.fullmatch(value.get_secret_value().strip()):
             raise ValueError("the portfolio token must be 20-255 printable characters")
         return SecretStr(value.get_secret_value().strip())
+
+    @field_validator("indexnow_key")
+    @classmethod
+    def _indexnow_key(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return None
+        key = value.get_secret_value().strip()
+        if not _INDEXNOW_KEY_RE.fullmatch(key):
+            raise ValueError("the IndexNow key is 8-128 letters, digits and dashes")
+        return SecretStr(key)
 
     @field_validator("site_upstream")
     @classmethod

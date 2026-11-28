@@ -272,6 +272,24 @@ internet -> ACA ingress -> Easy Auth sidecar -> app container (8080, Blog Writer
   calls `POST 127.0.0.1:3000/_bw/revalidate` and reads `/blog/<slug>` back until the
   `bw-updated-at` marker shows the new version. There is no GitHub build, dispatch or PAT;
   `portfolio-dispatch-token` is no longer needed.
+- **IndexNow.** Terraform generates the site's IndexNow key (`random_id.indexnow_key`, 32 hex
+  characters) and sets it on both containers: `INDEXNOW_KEY` on the portfolio, which then serves
+  it at `https://<first site host>/<key>.txt`, and `BW_PUBLISH_INDEXNOW_KEY` on the app.
+  - Once a publish is verified, the publish job sends the article, `/blog`, `/sitemap.xml`, the
+    article's topic hub `/topics/<pillar>` and, for a Microsoft Ignite 2026 article,
+    `/ignite-2026` to `POST https://api.indexnow.org/indexnow` through the egress helper. Once an
+    unpublish is verified, it sends the article URL. Only URLs on the site origin's host are sent.
+  - Best effort: a failure is a warning in the log and the `indexnow` outcome in the `verify`
+    step's output, never a failed publish. A transport error or a 5xx is retried once; a 429 is
+    not retried. The key is never logged.
+  - The portfolio image must serve the key file (`src/app/indexnow/[key]/route.ts` in the
+    portfolio repository). Until it does, search engines cannot validate the key and ignore the
+    pings. Check with `curl https://<first site host>/<key>.txt`.
+  - The key is public by design (anyone can fetch the key file), so it is a plain environment
+    variable, not a Key Vault secret, and Terraform state holds it. Read it with
+    `terraform state show 'random_id.indexnow_key[0]'`. Rotate it with
+    `terraform apply -replace='random_id.indexnow_key[0]'`, which updates both containers in one
+    revision.
 - **Easy Auth runs `AllowAnonymous`** because the site hosts are public. The app is then the
   only gate on Blog Writer's hosts. It always enforced owner-only access itself; Easy Auth was
   the outer layer.

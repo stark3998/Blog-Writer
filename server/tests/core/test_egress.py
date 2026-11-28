@@ -34,6 +34,8 @@ import pytest
 from blogwriter.core.egress import (
     DEFAULT_MAX_BYTES,
     DEFAULT_USER_AGENT,
+    JSON_CONTENT_TYPE,
+    MAX_POST_BYTES,
     EgressBlockedError,
     EgressRedirectError,
     EgressResponseError,
@@ -1291,3 +1293,122 @@ async def test_the_pinned_path_dials_the_first_answer_even_if_dns_changes_later(
     assert response.status == 200
     assert resolver.calls == [("flip.example.com", 443)]
     assert backend.connects == [(PUBLIC_V4, 443)]
+
+
+# ----------------------------------------------------------------------------------------------
+# JSON POST (configured endpoints such as IndexNow)
+# ----------------------------------------------------------------------------------------------
+
+INDEXNOW_LIKE = "https://example.com/indexnow"
+
+
+async def test_post_json_sends_compact_json_with_fixed_headers() -> None:
+    web = serve({INDEXNOW_LIKE: lambda: httpx.Response(202, content=b"")})
+    response = await make_client(web).post_json(
+        INDEXNOW_LIKE, {"host": "example.com", "urlList": ["https://example.com/caf\u00e9"]}
+    )
+    assert (response.url, response.status, response.redirects) == (INDEXNOW_LIKE, 202, 0)
+    (request,) = web.requests
+    body = '{"host":"example.com","urlList":["https://example.com/caf\u00e9"]}'.encode()
+    assert request.method == "POST"
+    assert request.content == body
+    assert dict(request.headers) == {
+        "host": "example.com",
+        "user-agent": DEFAULT_USER_AGENT,
+        "accept": "*/*",
+        "accept-encoding": "gzip, deflate",
+        "content-type": JSON_CONTENT_TYPE,
+        "content-length": str(len(body)),
+    }
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+async def test_post_json_never_follows_a_redirect(status: int) -> None:
+    web = serve(
+        {
+            INDEXNOW_LIKE: redirect("https://cdn.example.net/indexnow", status),
+            "https://cdn.example.net/indexnow": ok(),
+        }
+    )
+    response = await make_client(web).post_json(INDEXNOW_LIKE, {"key": "k"})
+    assert response.status == status
+    assert web.urls == [INDEXNOW_LIKE]  # the body never went anywhere else
+
+
+@pytest.mark.parametrize(
+    ("url", "reason"),
+    [
+        ("http://example.com/indexnow", "scheme_not_allowed"),
+        ("https://internal.example.com/indexnow", "address_private"),
+        ("https://metadata.example.com/indexnow", "address_link_local"),
+        ("https://127.0.0.1/indexnow", "address_loopback"),
+        ("https://user:pass@example.com/indexnow", "credentials_in_url"),
+    ],
+)
+async def test_post_json_keeps_the_egress_policy(url: str, reason: str) -> None:
+    web = serve({})
+    with pytest.raises(EgressBlockedError) as excinfo:
+        await make_client(web).post_json(url, {"key": "k"})
+    assert excinfo.value.reason == reason
+    assert web.requests == []
+
+
+async def test_post_json_answers_are_capped_and_errors_are_returned() -> None:
+    web = serve(
+        {
+            INDEXNOW_LIKE: ok(b"x" * 11),
+            "https://example.com/limited": lambda: httpx.Response(429, content=b"slow down"),
+        }
+    )
+    client = make_client(web, max_bytes=100)
+    with pytest.raises(EgressTooLargeError):
+        await client.post_json(INDEXNOW_LIKE, {"key": "k"}, max_bytes=10)
+    response = await client.post_json("https://example.com/limited", {"key": "k"})
+    assert (response.status, response.content) == (429, b"slow down")
+
+
+async def test_post_json_refuses_bodies_that_are_not_json_or_too_large() -> None:
+    web = serve({})
+    client = make_client(web)
+    with pytest.raises(ValueError, match="JSON") as excinfo:
+        await client.post_json(INDEXNOW_LIKE, {"key": float("nan")})
+    assert "nan" not in str(excinfo.value)
+    with pytest.raises(ValueError, match="bytes"):
+        await client.post_json(INDEXNOW_LIKE, {"key": "x" * MAX_POST_BYTES})
+    assert web.requests == []
+
+
+async def test_post_json_logs_the_method_and_counts_only(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger="blogwriter.core.egress")
+    web = serve(
+        {
+            INDEXNOW_LIKE: lambda: httpx.Response(200, content=b"ok"),
+            "https://example.com/down": lambda: httpx.Response(503),
+        }
+    )
+    client = make_client(web)
+    await client.post_json(INDEXNOW_LIKE, {"key": "SECRET-KEY"})
+    with pytest.raises(EgressBlockedError):
+        await client.post_json("https://internal.example.com/x", {"key": "SECRET-KEY"})
+    sent, refused = json_lines(caplog)
+    assert (sent["event"], sent["method"], sent["status"]) == ("egress_fetch", "POST", 200)
+    assert (refused["event"], refused["method"]) == ("egress_failed", "POST")
+    assert refused["reason"] == "address_private"
+    for line in (sent, refused):
+        assert "dropped_fields" not in line
+        text = json.dumps(line)
+        assert "SECRET" not in text
+        assert "example.com" not in text
+
+
+async def test_pinned_path_posts_the_json_body(tls_context: ssl.SSLContext) -> None:
+    backend = RecordingBackend(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n")
+    response = await pinned_client(backend, tls_context).post_json(
+        INDEXNOW_LIKE, {"urlList": ["https://example.com/a"]}
+    )
+    assert (response.status, response.content) == (202, b"")
+    assert backend.connects == [(PUBLIC_V4, 443)]
+    wire = bytes(backend.streams[0].written)
+    assert wire.startswith(b"POST /indexnow HTTP/1.1\r\n")
+    assert b"\r\ncontent-type: application/json; charset=utf-8\r\n" in wire.lower()
+    assert wire.endswith(b'\r\n\r\n{"urlList":["https://example.com/a"]}')

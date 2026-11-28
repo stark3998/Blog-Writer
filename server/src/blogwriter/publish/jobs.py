@@ -32,15 +32,18 @@ step            what it does
 ``wait_build``  poll the run until it concludes (``build_failed``, ``build_timeout``)
 ``verify``      egress GET ``<site>/blog/<slug>`` until the page carries the version marker of
                 the upserted ``updatedAt`` (``has_published_marker``): a 200 with the old page is
-                not enough (``verify_timeout``)
+                not enough (``verify_timeout``). Then, with ``BW_PUBLISH_INDEXNOW_KEY``, tell
+                IndexNow about the article, ``/blog``, ``/sitemap.xml`` and its hubs (best
+                effort, :mod:`blogwriter.publish.indexnow`; outcome ``indexnow``)
 ``finalize``    publishing -> published with the ``publish`` fields, ``entity.changed``, push
 ==============  ==============================================================================
 
 ``publish.unpublish`` (``ArticleJobInput``, random id): ``upsert`` (tombstone ``status:
 unpublished``, ``live`` false), ``dispatch``, ``wait_build``, ``verify`` (the page is gone: 404
-or 410), ``finalize`` (unpublished). ``publish.staging`` (``ArticleJobInput``): ``render``,
-``upsert`` (``published-blogs-staging``; the same ``slug_taken`` check), ``dispatch`` (the
-preview workflow; ``correlation`` only).
+or 410; then the IndexNow ping of the article URL), ``finalize`` (unpublished).
+``publish.staging`` (``ArticleJobInput``): ``render``, ``upsert``
+(``published-blogs-staging``; the same ``slug_taken`` check), ``dispatch`` (the preview
+workflow; ``correlation`` only).
 
 **Any failure** after ``check`` (a ``JobFailed``, or an error on the last attempt) moves the
 article publishing/unpublishing -> publish_failed with ``lastError``, emits
@@ -134,6 +137,8 @@ from blogwriter.publish.document import (
     redirect_stub,
     tombstone,
 )
+from blogwriter.publish.indexnow import ping as ping_indexnow
+from blogwriter.publish.indexnow import publish_urls
 from blogwriter.publish.portfolio import PortfolioClient, PortfolioError, correlation_id
 from blogwriter.publish.published import (
     PUBLISHED_CONTAINER,
@@ -1240,7 +1245,7 @@ class _PublishJobs:
 
     async def verify(self, ctx: StepContext) -> JsonValue:
         env = self._env()
-        await self._owned(ctx, env, "publish")
+        article = (await self._owned(ctx, env, "publish")).doc
         upserted = _output(ctx, "upsert")
         slug = _text(upserted.get("slug"), "slug")
         updated_at = _text(upserted.get("updatedAt"), "updatedAt")
@@ -1250,7 +1255,25 @@ class _PublishJobs:
             return status == 200 and has_published_marker(body, updated_at)
 
         await self._poll_page(ctx, env, url, slug, live)
-        return {"url": url, "verifiedAt": to_iso(self._now(env))}
+        verified_at = to_iso(self._now(env))
+        urls = publish_urls(env.settings, slug, article.meta)
+        indexnow = await self._indexnow(ctx, env, urls, "publish")
+        return {"url": url, "verifiedAt": verified_at, "indexnow": indexnow}
+
+    async def _indexnow(
+        self, ctx: StepContext, env: _Env, urls: Sequence[str], operation: Operation
+    ) -> JsonValue:
+        """Tell IndexNow which pages the verified change touched: best effort, never raises
+        (a resumed step may ping again, which is harmless)."""
+        result = await ping_indexnow(
+            env.services,
+            env.settings,
+            urls,
+            sleep=self.runtime.sleep,
+            job_id=ctx.job_id,
+            operation=operation,
+        )
+        return result.to_json()
 
     async def finalize(self, ctx: StepContext) -> JsonValue:
         env = self._env()
@@ -1325,7 +1348,9 @@ class _PublishJobs:
             return status in _GONE
 
         await self._poll_page(ctx, env, url, slug, gone)
-        return {"url": url, "verifiedAt": to_iso(self._now(env))}
+        verified_at = to_iso(self._now(env))
+        indexnow = await self._indexnow(ctx, env, [url], "unpublish")
+        return {"url": url, "verifiedAt": verified_at, "indexnow": indexnow}
 
     async def unpublish_finalize(self, ctx: StepContext) -> JsonValue:
         env = self._env()

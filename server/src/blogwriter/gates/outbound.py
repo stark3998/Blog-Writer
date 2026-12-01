@@ -6,6 +6,10 @@
   subdomains. ``#fragment`` and site-relative ``/path`` targets stay on the site. ``mailto:``
   only for an address at the site's domain. Anything else (``http:``, ``javascript:``, ``data:``,
   ``//host``) is refused.
+- **Links to the site's articles name a live one** (when the live articles were read): a link
+  to ``/blog/<slug>``, site-relative or on the site's host, needs a published document for
+  ``<slug>`` (:class:`blogwriter.publish.links.SiteLinks`). The site's hubs
+  (``/topics/<pillar>``, ``/ignite-2026``) and its other pages are not judged here.
 - **No tracking parameters** (``utm_*`` and :data:`blogwriter.domain.hashing.TRACKING_PARAMETERS`).
 - **No raw HTML, iframes or forms** (the dialect renders raw HTML as text, but none may ship).
 - **Clearance**: when the article needs it (a case study, an anonymized story, or
@@ -18,6 +22,7 @@ code                        when
 ``outbound-domain``         a link or image to a host that is not allowed
 ``outbound-scheme``         a target that is not https, ``mailto:``, ``#`` or ``/path``
 ``outbound-mailto``         an e-mail address outside the site's domain
+``outbound-not-live``       a link to one of the site's articles that is not live
 ``tracking-parameter``      ``utm_*``, ``fbclid``, ``gclid``... in a link
 ``outbound-html``           raw HTML
 ``outbound-iframe``         ``iframe``, ``frame``, ``object``, ``embed``
@@ -41,6 +46,7 @@ from blogwriter.domain.settings import EmployerPolicy, PillarSettings
 from blogwriter.domain.stories import StoryEntry
 from blogwriter.gates.document import ArticleText
 from blogwriter.gates.markdown import HtmlFragment, Link, body_links, raw_html
+from blogwriter.publish.links import SiteLinks, site_links
 
 __all__ = [
     "allowed_domains",
@@ -99,14 +105,20 @@ def link_findings(
     pillars: PillarSettings,
     brief: Brief | None,
     site_host: str | None,
+    live_slugs: Collection[str] | None = None,
 ) -> list[Finding]:
-    """Gate 7's link, tracking and HTML rules over the body (deterministic, no I/O)."""
+    """Gate 7's link, tracking and HTML rules over the body (deterministic, no I/O).
+    ``live_slugs``: the site's live articles, which links to the site's articles must name
+    (``None``: not read, such links are not judged)."""
     domains = allowed_domains(
         pillar=text.meta.pillar, pillars=pillars, brief=brief, site_host=site_host
     )
+    site = site_links(site_host, live_slugs)
     findings: list[Finding] = []
     for link in body_links(text.body):
         findings.extend(_check_link(link, domains, site_host))
+        if site is not None and link.kind == "link":
+            findings.extend(_check_article_link(link, site))
     findings.extend(_html_findings(raw_html(text.body)))
     return findings
 
@@ -169,6 +181,22 @@ def _check_link(link: Link, domains: Collection[str], site_host: str | None) -> 
             )
         )
     return findings
+
+
+def _check_article_link(link: Link, site: SiteLinks) -> list[Finding]:
+    url = link.url.strip()
+    if site.not_live(url) is None:
+        return []
+    return [
+        _block(
+            "outbound-not-live",
+            "This link goes to an article that is not live on your site. Link a live article "
+            "or remove the link.",
+            link.start,
+            link.end,
+            _ref(url),
+        )
+    ]
 
 
 def _html_findings(fragments: Iterable[HtmlFragment]) -> list[Finding]:

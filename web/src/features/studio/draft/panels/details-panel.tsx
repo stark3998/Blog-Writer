@@ -14,7 +14,15 @@ import { PILLAR_THREAD_CLASS, type PillarId } from '@/lib/pillars';
 import { useFormatPacks, usePillars } from '@/features/studio/piece';
 
 import { formatNumber } from '../model/format';
-import { parseTags, slugify, type MetaDraft, type MetaErrors } from '../model/meta';
+import {
+  charCount,
+  parseTags,
+  SEO_DESCRIPTION_RANGE,
+  SEO_TITLE_TARGET,
+  slugify,
+  type MetaDraft,
+  type MetaErrors,
+} from '../model/meta';
 
 function isPillarId(id: string): id is PillarId {
   return id === 'agents' || id === 'identity' || id === 'governance';
@@ -52,6 +60,7 @@ export function DetailsPanel({ meta, errors, onChange, readOnly, publishedSlug }
   const series = meta.series;
   const tagCount = parseTags(meta.tags).length;
   const renamed = publishedSlug !== null && meta.slug !== '' && meta.slug !== publishedSlug;
+  const [shortest, longest] = SEO_DESCRIPTION_RANGE;
 
   return (
     <section aria-labelledby={headingId} className="grid gap-4">
@@ -59,7 +68,7 @@ export function DetailsPanel({ meta, errors, onChange, readOnly, publishedSlug }
         Article details
       </h2>
       <p className="-mt-2 text-sm text-ink-muted">
-        The title, address and summary readers see. All but the series are needed to publish.
+        The title, address and summary readers see. All but the series and the search fields are needed to publish.
       </p>
       <fieldset disabled={readOnly} className="m-0 grid min-w-0 gap-4 border-0 p-0">
         <legend className="sr-only">Article details</legend>
@@ -233,6 +242,31 @@ export function DetailsPanel({ meta, errors, onChange, readOnly, publishedSlug }
             </div>
           </div>
         ) : null}
+        <Field
+          label="Search title"
+          error={errors.seoTitle}
+          description={`What search results show instead of the title: the product or feature name, then the task. ${formatNumber(charCount(meta.seoTitle))} of ${String(SEO_TITLE_TARGET)} characters.`}
+        >
+          <Input
+            value={meta.seoTitle}
+            onChange={(event) => {
+              set({ seoTitle: event.target.value });
+            }}
+          />
+        </Field>
+        <Field
+          label="Search description"
+          error={errors.seoDescription}
+          description={`The snippet under it: name the product and the outcome first. ${formatNumber(charCount(meta.seoDescription))} characters, ${String(shortest)}–${String(longest)} read best.`}
+        >
+          <Textarea
+            rows={3}
+            value={meta.seoDescription}
+            onChange={(event) => {
+              set({ seoDescription: event.target.value });
+            }}
+          />
+        </Field>
       </fieldset>
     </section>
   );

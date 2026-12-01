@@ -62,6 +62,8 @@ from blogwriter.jobs import JobFailed, JobRegistry, Step, StepContext
 from blogwriter.pipeline.testing import (
     ANSWER_TAKE,
     BLOCKED,
+    CITATION_ID,
+    SOURCE_URL,
     T0,
     World,
     critique,
@@ -79,6 +81,8 @@ from blogwriter.pipeline.testing import (
     wait_job,
 )
 from blogwriter.pipeline.text import bind_citations, clean_draft
+from blogwriter.publish.document import redirect_stub
+from blogwriter.publish.testing import live_doc, seed_published
 from blogwriter.research.claims import citation_id_for
 from blogwriter.research.run import create_run, start_run
 from blogwriter.research.testing import (
@@ -213,6 +217,8 @@ async def test_idea_to_review_through_research_and_a_micro_interview(
         assert junk not in final.markdown
     assert final.meta.title == "Scope agent tokens per tool call"  # the owner's title is kept
     assert final.meta.slug == "scope-agent-tokens-per-tool-call"
+    plan = outline_reply()
+    assert final.meta.search_meta() == (plan.seo_title, plan.seo_description)  # from the plan
     assert final.meta.tags == ["agents", "entra-id", "least-privilege"]
     assert {(ref.kind, ref.id) for ref in final.owner_signals} == {
         ("story", world.story.id),
@@ -480,6 +486,44 @@ async def test_a_fallback_draft_is_review_only_and_resets_the_live_text(
     assert "review_only" in str(finalize.output)
 
 
+@pytest.mark.parametrize("older_plan", [False, True])
+async def test_the_plan_fills_only_the_search_metadata_the_owner_left_empty(
+    services: FakeServices, ai: ScriptedModelRunner, older_plan: bool
+) -> None:
+    world = await seed_world(services)
+    job_id = f"pipeline-art-search-{int(older_plan)}"
+    article = await drafting(services, job_id=job_id)
+    owned = "Entra Agent ID: the owner's search title"
+
+    def owners_title(doc: Article) -> Article:
+        return doc.model_copy(update={"meta": doc.meta.model_copy(update={"seo_title": owned})})
+
+    await update_doc(services.store, Article, article.id, owners_title)
+    plan = plan_output(world)
+    if older_plan:  # checkpointed by a revision before the search metadata existed
+        assert isinstance(plan, dict)
+        outline = plan["outline"]
+        assert isinstance(outline, dict)
+        del outline["seoTitle"], outline["seoDescription"]
+    script_after_outline(ai)
+    registry = pipeline_registry()
+    await start_at(
+        services,
+        PIPELINE_ARTICLE,
+        job_input(article.id, start_from="draft", interview="skip"),
+        job_id=job_id,
+        step="draft",
+        registry=registry,
+        outputs={**EARLIER, "outline": plan},
+    )
+    async with running(services, registry):
+        done = await wait_job(services, job_id, {"succeeded", "failed"})
+    assert done.status == "succeeded", done.error
+    final = await article_doc(services, article.id)
+    expected = None if older_plan else outline_reply().seo_description
+    assert final.meta.search_meta() == (owned, expected)
+
+
 async def test_a_refused_draft_needs_attention(
     services: FakeServices, ai: ScriptedModelRunner
 ) -> None:
@@ -622,6 +666,90 @@ async def test_a_blocklisted_draft_never_goes_to_the_critic(
     assert final.gates is not None
     confidentiality = [r for r in final.gates.results if r.gate.value == "confidentiality"]
     assert confidentiality[0].verdict is GateVerdict.FAIL
+
+
+# --------------------------------------------------------------------------------------------
+# Internal links: the site's live articles reach the drafter and the reviser
+# --------------------------------------------------------------------------------------------
+
+SITE_ORIGIN = "https://owner-site.example"
+GATEWAY_URL = f"{SITE_ORIGIN}/blog/mcp-gateway"
+STUB_URL = f"{SITE_ORIGIN}/blog/old-gateway"
+LINKED_DRAFT = (
+    "Twelve agents ran on one service principal until a prompt injection used it. Agent "
+    f"identities now exist as their own directory objects.[^{CITATION_ID}] A "
+    f"[gateway that mints one token per tool call]({GATEWAY_URL}) closed that gap, and "
+    f"[the first gateway I tried]({STUB_URL}) did not.\n\n"
+    "## One principal, twelve agents\n\n"
+    f"Conditional Access applies to agent identities.[^{CITATION_ID}]\n"
+)
+
+
+async def test_drafts_and_revisions_link_only_the_sites_live_articles(
+    services: FakeServices, ai: ScriptedModelRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("BW_GATES_SITE_ORIGIN", SITE_ORIGIN)
+    world = await seed_world(services)
+    await seed_published(
+        services.store,
+        live_doc("okta-to-entra", title="Moving 2,000 apps from Okta to Entra", pillar="identity"),
+        live_doc(
+            "mcp-gateway",
+            title="An MCP gateway that scopes every tool call",
+            pillar="agents",
+            tags=["agents"],
+        ),
+        live_doc("scope-agent-tokens-per-tool-call", pillar="agents"),  # this article's slug
+        redirect_stub("old-gateway", "mcp-gateway", now=T0),
+    )
+    services.egress.add(GATEWAY_URL, b"<!doctype html><title>Gateway</title>")
+    services.egress.add(SOURCE_URL, b"<!doctype html><title>Agent identities</title>")
+    job_id = "pipeline-art-links-1"
+    article = await drafting(services, job_id=job_id)
+    fixed = LINKED_DRAFT.replace(f", and [the first gateway I tried]({STUB_URL}) did not", "")
+    ai.add(Task.DRAFT, LINKED_DRAFT)
+    ai.add(Task.CRITIQUE, critique(), critique())  # the rubric passes; the stub link does not
+    ai.add(Task.REVISE, fixed)
+    script_gates(ai)
+    registry = pipeline_registry()
+    await start_at(
+        services,
+        PIPELINE_ARTICLE,
+        job_input(article.id, start_from="draft", interview="skip"),
+        job_id=job_id,
+        step="draft",
+        registry=registry,
+        outputs={**EARLIER, "outline": plan_output(world)},
+    )
+    async with running(services, registry):
+        done = await wait_job(services, job_id, {"succeeded", "failed"})
+    assert done.status == "succeeded", done.error
+
+    draft_text = ai.calls_for(Task.DRAFT)[0].request.messages[0].text
+    listed = draft_text[draft_text.index("<site_links>") : draft_text.index("</site_links>")]
+    assert listed.index(GATEWAY_URL) < listed.index(f"{SITE_ORIGIN}/blog/okta-to-entra")
+    assert f"{SITE_ORIGIN}/topics/agents" in listed
+    for never in ("/blog/old-gateway", "/blog/scope-agent-tokens-per-tool-call", "/ignite-2026"):
+        assert never not in listed, never
+    assert draft_text.index("</assignment>") < draft_text.index("<site_links>")
+    assert draft_text.index("</site_links>") < draft_text.index("<plan>")
+
+    loop = done.step("critique_revise")
+    assert loop is not None
+    assert isinstance(loop.output, dict)
+    assert (loop.output["loops"], loop.output["stopped"]) == (1, "passed")
+    (revision,) = ai.calls_for(Task.REVISE)
+    revise_text = revision.request.messages[0].text
+    assert "<site_links>" in revise_text
+    assert "- link-not-live (line 1): a link to the author's site that is not a live" in revise_text
+
+    final = await article_doc(services, article.id)
+    assert GATEWAY_URL in final.markdown
+    assert STUB_URL not in final.markdown
+    assert final.gates is not None
+    codes = {finding.code for result in final.gates.results for finding in result.findings}
+    assert not codes & {"link-not-live", "outbound-not-live", "outbound-domain", "link-broken"}
+    assert GATEWAY_URL in services.egress.requested  # gate 5 still checks it resolves
 
 
 # --------------------------------------------------------------------------------------------
@@ -808,6 +936,17 @@ async def test_the_auto_path_needs_everything_at_once(services: FakeServices) ->
     assert payload.auto is True
     assert payload.version == article.version
     assert services.notifier.sent == []  # the veto notice tells the owner, not the pipeline
+
+
+async def test_an_auto_approval_drops_an_owner_s_old_minor_choice(services: FakeServices) -> None:
+    """An auto-publish is never minor: a choice an earlier owner approval left goes."""
+    await seed_world(services)
+    await calibrated_autonomy(services)
+    job_id = "pipeline-art-auto-minor-1"
+    article = await gated_article(services, job_id, publish=PublishState(minor=True))
+    await run_finalize(services, job_id, article)
+    final = await article_doc(services, article.id)
+    assert (final.status, final.publish.auto, final.publish.minor) == (S.APPROVED, True, None)
 
 
 @pytest.mark.parametrize(

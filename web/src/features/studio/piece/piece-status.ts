@@ -187,6 +187,9 @@ const LAST_ERROR: Readonly<Record<string, string>> = {
   policy_violation: 'A model call broke the AI-use policy, so the work stopped.',
   invalid_input: 'The job got input it couldn’t use.',
   publish_late: 'The scheduled publish time passed while the app was down. Approve it again.',
+  publish_rate_limited: 'The limit of new articles in 7 days held its publish. Approve it for later, or publish it past the limit.',
+  overlap_live_article: 'It overlaps a live article or one being published, so publishing was held. Run the gates again to see which.',
+  ledger_unreadable: 'The record of first publishes can’t be read, so publishing was held. Delete settings/first-publishes to repair it.',
   build_failed: 'The portfolio build failed.',
   enqueue_failed: 'The publish job couldn’t be queued.',
 };

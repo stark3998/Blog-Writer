@@ -29,3 +29,4 @@ export type MediaRef = Schemas['MediaRef'];
 export type SelectionOut = Schemas['SelectionOut'];
 export type StartFrom = Schemas['StartFrom'];
 export type ApproveIn = Schemas['blogwriter__publish__models__ApproveIn'];
+export type PublishNowIn = Schemas['PublishNowIn'];

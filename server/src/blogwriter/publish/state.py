@@ -1,4 +1,5 @@
-"""Small rules shared by the publish routes and jobs: correction notes, push notices, paths.
+"""Small rules shared by the publish routes and jobs: correction notes, the content-modified
+date, push notices, paths.
 
 Correction notes. A correction of a live article is approved with a note; the note is stored
 on the article at approval (``Article.corrections``) and ships with the next publish. A note is
@@ -7,6 +8,13 @@ on the article at approval (``Article.corrections``) and ships with the next pub
 approval never ships two notes for one correction), and the publish job dates pending notes
 with the UTC day it publishes them, so every published note lies between ``publishedAt`` and
 ``updatedAt`` as the contract requires.
+
+The content-modified date (published ``contentModifiedAt``, ``publish.contentModifiedAt``) is
+the honest "last updated" date readers see: :func:`content_modified_at` moves it to the publish
+instant only when the content that ships differs from the last published content
+(``publish.lastPublishedSha256``) and the owner did not mark the republish minor. A correction
+note alone, a credit or a typo fix, and the search metadata (not in the content hash) leave it
+where it was.
 
 Push notices carry a title of at most 80 characters and a same-origin path, nothing else
 (security rule 6); they are best effort (a failed push is logged, never fatal).
@@ -22,11 +30,13 @@ from pydantic import ValidationError
 
 from blogwriter.core.logging import register_log_fields
 from blogwriter.domain.articles import Article, Correction
+from blogwriter.domain.base import to_iso
 from blogwriter.domain.ports import Notifier
 from blogwriter.notify.payload import MAX_TITLE_CHARS, NotificationPayload
 from blogwriter.publish.document import plain_line
 
 __all__ = [
+    "content_modified_at",
     "dated_corrections",
     "is_pending",
     "push_notice",
@@ -59,6 +69,24 @@ def dated_corrections(article: Article, now: datetime) -> list[Correction]:
         else:
             out.append(item)
     return out
+
+
+def content_modified_at(article: Article, now: datetime, *, minor: bool) -> str:
+    """``contentModifiedAt`` (a domain timestamp) for a publish of ``article`` at ``now``.
+
+    The first publication is ``now``. A republish is ``now`` when the content differs from the
+    last published content and ``minor`` is false; otherwise it keeps the recorded date, or the
+    first publication when none was recorded (published before it was tracked). A first
+    publication that wrote its document but never finished has no last published content yet:
+    the date it recorded stands.
+    """
+    publish = article.publish
+    if publish.published_at is None:
+        return to_iso(now)
+    last = publish.last_published_sha256
+    if not minor and last is not None and article.compute_sha256() != last:
+        return to_iso(now)
+    return publish.content_modified_at or publish.published_at
 
 
 def studio_path(article_id: str, tab: str = "draft") -> str:

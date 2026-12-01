@@ -1,8 +1,13 @@
-"""Everything the gates read besides the article: settings documents, the brief, owner material.
+"""Everything the gates read besides the article: settings documents, the brief, owner material
+and, for the deterministic checks only (``site=True``), the site's live articles
+(``published-blogs``): before a first publish the ones gate 4 compares it with, and the slugs
+links to the site's articles must name.
 
-Reads only (``domain.docstore``). A missing document reads as "not there" (no brief, no story);
-a stored document that no longer fits its model is skipped the same way, so a gate that needs it
-fails closed (an owner signal that cannot be read does not count).
+Reads only (``domain.docstore``, ``publish.links.live_articles``; the site's documents through
+projections of their listing fields, never their content). A missing document reads as "not
+there" (no brief, no story); a stored document that no longer fits its model is skipped the same
+way, so a gate that needs it fails closed (an owner signal that cannot be read does not count, a
+published document that does not look live is not a live article).
 """
 
 from __future__ import annotations
@@ -26,6 +31,8 @@ from blogwriter.domain.settings import (
 from blogwriter.domain.stories import Interview, PovEntry, StoryEntry
 from blogwriter.domain.voice import StyleGuide
 from blogwriter.gates.standards import effective_catalog
+from blogwriter.publish.links import live_articles
+from blogwriter.publish.overlap import LiveArticle, first_publish, own_slugs, read_live_articles
 
 __all__ = ["GateInputs", "load_inputs", "read_optional"]
 
@@ -46,6 +53,12 @@ class GateInputs:
     povs: tuple[PovEntry, ...] = ()
     interviews: tuple[Interview, ...] = ()
     guide: StyleGuide | None = field(default=None)
+    live_articles: tuple[LiveArticle, ...] = ()
+    """The live articles besides this one's own documents; read only with ``site`` and before a
+    first publish of an article that can publish (gate 4's overlap check)."""
+    live_slugs: frozenset[str] | None = None
+    """Slugs of the site's live articles, which links to the site's articles must name
+    (``None``: not read, such links are not judged; read only with ``site``)."""
 
     @property
     def citation_ids(self) -> frozenset[str]:
@@ -66,8 +79,12 @@ async def read_optional[D: Article | Brief | StoryEntry | PovEntry | Interview |
         return None
 
 
-async def load_inputs(store: Store, article: Article, *, now: str) -> GateInputs:
-    """Read what the gates need for ``article``."""
+async def load_inputs(
+    store: Store, article: Article, *, now: str, site: bool = False
+) -> GateInputs:
+    """Read what the gates need for ``article``; with ``site`` also the site's live articles
+    (``published-blogs``), which only the deterministic checks use (gate 4's overlap, the links
+    of gates 5 and 7): the model steps never read them."""
     catalog, _ = await read_singleton(store, StandardsCatalog, now=now)
     pillars, _ = await read_singleton(store, PillarSettings, now=now)
     blocklist, _ = await read_singleton(store, Blocklist, now=now)
@@ -87,6 +104,12 @@ async def load_inputs(store: Store, article: Article, *, now: str) -> GateInputs
         interview_ids.append(article.interview_id)
     interviews = await _read_all(store, Interview, interview_ids)
     guide = await read_optional(store, StyleGuide, voice.active_guide_id)
+    live: list[LiveArticle] = []
+    live_slugs: frozenset[str] | None = None
+    if site:
+        if article.purpose != "eval" and first_publish(article):
+            live = await read_live_articles(store, exclude=own_slugs(article))
+        live_slugs = frozenset(entry.slug for entry in await live_articles(store, now=now))
     return GateInputs(
         brief=brief,
         catalog=effective_catalog(catalog),
@@ -99,6 +122,8 @@ async def load_inputs(store: Store, article: Article, *, now: str) -> GateInputs
         povs=tuple(povs),
         interviews=tuple(interviews),
         guide=guide,
+        live_articles=tuple(live),
+        live_slugs=live_slugs,
     )
 
 

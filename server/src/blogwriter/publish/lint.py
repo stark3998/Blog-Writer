@@ -13,7 +13,15 @@ linter can no longer tell from deliberate prose, so
 Gate 5 must use both: the normalizer's errors for the draft it normalized, and
 :func:`lint_article` on the text it stores.
 
+Given the site's live articles (``site_links``, :class:`blogwriter.publish.links.SiteLinks`), a
+link to one of the site's articles (``/blog/<slug>``, site-relative or on the site's host) whose
+article is not live is the error ``link-not-live``: it would 404 once published.
+
 Linting is CPU-bound: call :func:`lint_article` through ``asyncio.to_thread`` from async code.
+
+:func:`lint_search_meta` checks the search metadata, which lives next to the Markdown rather
+than in it (``ArticleMeta.seo_title``, ``seo_description``): warnings only, because readers fall
+back to the title and the excerpt.
 """
 
 from __future__ import annotations
@@ -23,7 +31,7 @@ from collections import Counter
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from functools import cache
-from typing import Final, Literal
+from typing import TYPE_CHECKING, Final, Literal
 
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
@@ -42,7 +50,19 @@ from .frontmatter import FrontmatterError, parse_frontmatter, split_frontmatter
 from .parser import dialect_parser
 from .profile import default_profile_rules
 
-__all__ = ["LITERAL_CITATION_RE", "Finding", "Severity", "lint_article", "nesting_too_deep"]
+if TYPE_CHECKING:
+    from .links import SiteLinks
+
+__all__ = [
+    "LITERAL_CITATION_RE",
+    "SEO_DESCRIPTION_RANGE",
+    "SEO_TITLE_TARGET",
+    "Finding",
+    "Severity",
+    "lint_article",
+    "lint_search_meta",
+    "nesting_too_deep",
+]
 
 type Severity = Literal["error", "warning"]
 
@@ -59,6 +79,10 @@ class Finding:
 
 LITERAL_CITATION_RE: Final = re.compile(r"\[\^[^\] \n]+\]")
 """``[^label]`` as markdown-it-py's footnote rule reads a reference label."""
+SEO_TITLE_TARGET: Final = 60
+"""Search results show a title of about this many characters in full."""
+SEO_DESCRIPTION_RANGE: Final = (120, 160)
+"""A search snippet this long is neither cut nor padded from the page."""
 _CALLOUT_LOOKALIKE_RE: Final = re.compile(r"^:{3,}")
 _FORBIDDEN_CHARS_RE: Final = re.compile(r"[\u2028\u2029\ue010-\ue03f]")
 _CONTROL_RE: Final = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
@@ -77,9 +101,15 @@ def nesting_too_deep(tokens: Sequence[Token], md: MarkdownIt) -> bool:
 
 
 def lint_article(
-    source: str, *, require_frontmatter: bool = True, source_ids: Collection[str] | None = None
+    source: str,
+    *,
+    require_frontmatter: bool = True,
+    source_ids: Collection[str] | None = None,
+    site_links: SiteLinks | None = None,
 ) -> list[Finding]:
     """Lint an article. ``source_ids``: the brief's source ids that citations must bind to.
+    ``site_links``: the site's live articles that links to the site's articles must name
+    (``None``: such links are not judged).
 
     Findings are sorted by line, then code.
     """
@@ -130,10 +160,56 @@ def lint_article(
     _check_characters(body, offset, findings)
     _check_raw_html(body, offset, findings)
     _check_blocks(tokens, offset, findings)
-    _check_inline(tokens, offset, findings)
+    _check_inline(tokens, offset, findings, site_links)
     _check_refused_links(body, offset, findings)
     _check_citations(body, tokens, offset, source_ids, findings)
     return sorted(findings, key=lambda f: (f.line or 0, f.code))
+
+
+def lint_search_meta(seo_title: str | None, seo_description: str | None) -> list[Finding]:
+    """Warnings about an article's search metadata (document-level: no line): no SEO title or
+    one over :data:`SEO_TITLE_TARGET` characters, no SEO description or one outside
+    :data:`SEO_DESCRIPTION_RANGE`."""
+    findings: list[Finding] = []
+    if not seo_title:
+        findings.append(
+            Finding(
+                "seo-title-missing",
+                "warning",
+                None,
+                "no SEO title: search results show the article title instead",
+            )
+        )
+    elif len(seo_title) > SEO_TITLE_TARGET:
+        findings.append(
+            Finding(
+                "seo-title-long",
+                "warning",
+                None,
+                f"the SEO title has {len(seo_title)} characters; search results show about "
+                f"{SEO_TITLE_TARGET}",
+            )
+        )
+    low, high = SEO_DESCRIPTION_RANGE
+    if not seo_description:
+        findings.append(
+            Finding(
+                "seo-description-missing",
+                "warning",
+                None,
+                "no SEO description: search results show the excerpt instead",
+            )
+        )
+    elif not low <= len(seo_description) <= high:
+        findings.append(
+            Finding(
+                "seo-description-length",
+                "warning",
+                None,
+                f"the SEO description has {len(seo_description)} characters; aim for {low}-{high}",
+            )
+        )
+    return findings
 
 
 def _line(token: Token, offset: int) -> int | None:
@@ -283,7 +359,9 @@ def _meaningful(children: Sequence[Token]) -> list[Token]:
     ]
 
 
-def _check_inline(tokens: Sequence[Token], offset: int, findings: list[Finding]) -> None:
+def _check_inline(
+    tokens: Sequence[Token], offset: int, findings: list[Finding], site_links: SiteLinks | None
+) -> None:
     rules = default_profile_rules()
     in_footnotes = False
     for token in tokens:
@@ -319,6 +397,15 @@ def _check_inline(tokens: Sequence[Token], offset: int, findings: list[Finding])
                             "error",
                             line,
                             f"link target not allowed: {href!r} (https, mailto, #, /)",
+                        )
+                    )
+                elif site_links is not None and site_links.not_live(href) is not None:
+                    findings.append(
+                        Finding(
+                            "link-not-live",
+                            "error",
+                            line,
+                            f"link to an article that is not live on the site: {href!r}",
                         )
                     )
             elif child.type == "link_close":

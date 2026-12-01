@@ -24,6 +24,7 @@ from blogwriter.gates.testing import (
     gate_world,
     script_passing_ai,
 )
+from blogwriter.publish.testing import live_doc, seed_published
 
 SETTINGS = make_settings()
 READ = principal_headers(OWNER_OID)
@@ -222,6 +223,31 @@ async def test_live_lint() -> None:
         "tracking-parameter",
     } <= codes
     assert BLOCKED_TERM not in response.text
+
+
+async def test_live_lint_judges_links_to_the_sites_articles(
+    client: httpx.AsyncClient, world: GateWorld
+) -> None:
+    await seed_published(world.services.store, live_doc("pilot-group"))
+    markdown = (
+        "Start with [what the pilot group taught me](/blog/pilot-group), not with "
+        "[the post I never finished](/blog/unfinished).\n"
+    )
+    response = await client.post(
+        "/api/gates/lint",
+        json={"meta": SAMPLE_META.model_dump(mode="json"), "markdown": markdown},
+        headers=WRITE,
+    )
+    assert response.status_code == 200, response.text
+    flagged = [
+        (finding["code"], markdown[finding["start"] : finding["end"]])
+        for finding in response.json()["findings"]
+        if finding["code"] in ("link-not-live", "outbound-not-live")
+    ]
+    assert flagged == [
+        ("link-not-live", markdown.strip()),
+        ("outbound-not-live", "/blog/unfinished"),
+    ]
 
 
 async def test_lint_limits(client: httpx.AsyncClient) -> None:

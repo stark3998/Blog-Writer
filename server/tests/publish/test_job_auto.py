@@ -1,7 +1,8 @@
 """The auto-publish path of ``publish.article``: it needs ``publish.auto``, the autonomy decision,
 autonomy not paused, a draft that is not review-only and a veto notice sent at least
 ``minVetoLeadHours`` ahead with a push delivery receipt and not vetoed; anything else holds
-(approved -> in_review, alert, push). A slug owned by another document is refused on both paths.
+(approved -> in_review, alert, push). A slug owned by another document is refused on both paths,
+and the auto path never lifts the limit of new articles per 7 days.
 """
 
 from __future__ import annotations
@@ -52,7 +53,11 @@ def delivered(**changes: object) -> VetoNotice:
 
 
 async def auto_approved(
-    harness: PublishHarness, *, veto: VetoNotice | None, review_only: bool = False
+    harness: PublishHarness,
+    *,
+    veto: VetoNotice | None,
+    review_only: bool = False,
+    override_rate_limit: bool = False,
 ) -> tuple[Article, str]:
     """An article the pipeline approved on the auto path (it does not set ``publish.jobId``)."""
     article = await seed_article(
@@ -65,7 +70,12 @@ async def auto_approved(
     )
     job_id = publish_job_id(article.id, 1)
     payload = PublishInput(
-        article_id=article.id, version=1, publish_at=to_iso(PUBLISH_AT), auto=True
+        article_id=article.id,
+        version=1,
+        publish_at=to_iso(PUBLISH_AT),
+        auto=True,
+        override_rate_limit=override_rate_limit,
+        origin="owner" if override_rate_limit else "background",
     )
     await harness.services.jobs.enqueue(
         PUBLISH_ARTICLE, payload.to_json(), job_id=job_id, run_after=PUBLISH_AT
@@ -152,6 +162,22 @@ async def test_a_review_only_draft_never_auto_publishes(harness: PublishHarness)
     await allow_auto(harness)
     article, job_id = await auto_approved(harness, veto=delivered(), review_only=True)
     await held(harness, article, job_id, "review_only")
+
+
+async def test_auto_publish_never_lifts_the_limit_of_new_articles(harness: PublishHarness) -> None:
+    await allow_auto(harness)
+    for days in (1, 2):
+        slug = f"another-article-{days}"
+        await seed_article(
+            harness.services,
+            status=S.PUBLISHED,
+            meta={"slug": slug, "title": f"Another subject {days}"},
+            publish=PublishState(
+                slug=slug, live=True, published_at=to_iso(PUBLISH_AT - timedelta(days=days))
+            ),
+        )
+    article, job_id = await auto_approved(harness, veto=delivered(), override_rate_limit=True)
+    await held(harness, article, job_id, "publish_rate_limited")
 
 
 async def test_auto_path_needs_gates_that_passed_on_their_own(harness: PublishHarness) -> None:

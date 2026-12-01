@@ -19,9 +19,11 @@ from blogwriter.gates.lint import dialect_findings, network_findings, standards_
 from blogwriter.gates.settings import GatesSettings
 from blogwriter.gates.standards import seed_catalog
 from blogwriter.gates.testing import SAMPLE_BODY, SAMPLE_CITATION, SAMPLE_META, SAMPLE_URL
+from blogwriter.publish.links import SiteLinks
 from blogwriter.publish.lint import Finding as PublishFinding
 
 PILLARS = PillarSettings.default(SAMPLE_NOW)
+SITE = "owner-site.example"
 
 
 def codes(findings: Sequence[Finding]) -> list[str]:
@@ -29,20 +31,56 @@ def codes(findings: Sequence[Finding]) -> list[str]:
 
 
 def test_gate_5_lints_exactly_the_composed_document(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: list[tuple[str, bool, Collection[str] | None]] = []
+    seen: list[tuple[str, bool, Collection[str] | None, SiteLinks | None]] = []
     real = gate_lint.lint_article
 
     def spy(
-        source: str, *, require_frontmatter: bool = True, source_ids: Collection[str] | None = None
+        source: str,
+        *,
+        require_frontmatter: bool = True,
+        source_ids: Collection[str] | None = None,
+        site_links: SiteLinks | None = None,
     ) -> list[PublishFinding]:
-        seen.append((source, require_frontmatter, source_ids))
-        return real(source, require_frontmatter=require_frontmatter, source_ids=source_ids)
+        seen.append((source, require_frontmatter, source_ids, site_links))
+        return real(
+            source,
+            require_frontmatter=require_frontmatter,
+            source_ids=source_ids,
+            site_links=site_links,
+        )
 
     monkeypatch.setattr(gate_lint, "lint_article", spy)
     text = prepare_text(SAMPLE_META, SAMPLE_BODY)
     assert dialect_findings(text, source_ids={SAMPLE_CITATION}) == []
-    assert seen == [(compose_document(SAMPLE_META, SAMPLE_BODY), True, {SAMPLE_CITATION})]
+    live = {"agent-identities"}
+    assert (
+        dialect_findings(text, source_ids={SAMPLE_CITATION}, site_host=SITE, live_slugs=live) == []
+    )
+    document = compose_document(SAMPLE_META, SAMPLE_BODY)
+    assert seen == [
+        (document, True, {SAMPLE_CITATION}, None),
+        (document, True, {SAMPLE_CITATION}, SiteLinks(host=SITE, live=frozenset(live))),
+    ]
     assert text.body_start == frontmatter_length(SAMPLE_META)
+
+
+def test_links_to_the_sites_articles_must_name_a_live_one() -> None:
+    body = (
+        f"Read [how I scoped agent tokens](https://{SITE}/blog/scoped-tokens) and the "
+        f"[agents hub](https://{SITE}/topics/agents).\n\n"
+        "An [unpublished draft](/blog/never-published) does not resolve.\n"
+    )
+    text = prepare_text(SAMPLE_META, body)
+    findings = dialect_findings(text, source_ids=None, site_host=SITE, live_slugs={"scoped-tokens"})
+    assert codes(findings) == ["link-not-live"]
+    (found,) = findings
+    assert (found.severity, found.overridable) == ("block", False)
+    assert found.start is not None
+    assert found.end is not None
+    assert "/blog/never-published" in body[found.start : found.end]
+    nothing_live = dialect_findings(text, source_ids=None, site_host=SITE, live_slugs=set())
+    assert codes(nothing_live) == ["link-not-live", "link-not-live"]
+    assert dialect_findings(text, source_ids=None) == []  # without the live articles: not judged
 
 
 def test_dialect_errors_are_hard_and_point_at_the_body() -> None:

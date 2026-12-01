@@ -11,7 +11,14 @@ from typing import Any, Final
 import pytest
 
 from blogwriter.publish.dialect import MAX_SOURCE_BYTES
-from blogwriter.publish.lint import Finding, lint_article
+from blogwriter.publish.links import SiteLinks
+from blogwriter.publish.lint import (
+    SEO_DESCRIPTION_RANGE,
+    SEO_TITLE_TARGET,
+    Finding,
+    lint_article,
+    lint_search_meta,
+)
 from blogwriter.publish.normalize import normalize_markdown
 
 REPO_DIR: Final = Path(__file__).resolve().parents[3]
@@ -133,6 +140,23 @@ def test_findings_carry_lines_of_the_whole_article() -> None:
     assert isinstance(findings[0], Finding)
 
 
+def test_links_to_the_sites_articles_must_name_a_live_one() -> None:
+    site = SiteLinks(host="owner-site.example", live=frozenset({"live-one"}))
+    source = (
+        f"{FRONTMATTER}See [the live one](https://owner-site.example/blog/live-one), "
+        "[the agents hub](https://owner-site.example/topics/agents), [the blog](/blog) and "
+        "[Ignite](/ignite-2026).\n\nNot [a draft](/blog/draft-only), nor a footnote.[^a]\n\n"
+        "[^a]: Me. *Earlier*. [owner-site.example](https://www.owner-site.example/blog/gone)\n"
+    )
+    findings = lint_article(source, site_links=site)
+    assert [(f.code, f.severity, f.line) for f in findings] == [
+        ("link-not-live", "error", 12),
+        ("link-not-live", "error", 14),
+    ]
+    assert "/blog/draft-only" in findings[0].message
+    assert lint_article(source) == []  # without the live articles, nothing judges them
+
+
 def test_definitions_belong_at_the_end() -> None:
     findings = lint_article("[^a]: Early.\n\nClaim.[^a]\n", require_frontmatter=False)
     assert [(f.code, f.severity) for f in findings] == [("citation-placement", "warning")]
@@ -162,3 +186,24 @@ def test_undefined_citation_survives_normalization_as_an_error() -> None:
     assert result.text == normalized
     gate5 = {f.code for f in result.errors} | codes(result.text, require_frontmatter=False)
     assert "citation-undefined" in gate5
+
+
+@pytest.mark.parametrize(
+    ("title", "description", "expected"),
+    [
+        ("t" * 60, "d" * 120, []),
+        ("t" * 1, "d" * 160, []),
+        (None, None, ["seo-title-missing", "seo-description-missing"]),
+        ("", "", ["seo-title-missing", "seo-description-missing"]),
+        ("t" * 61, "d" * 140, ["seo-title-long"]),
+        ("t" * 40, "d" * 119, ["seo-description-length"]),
+        ("t" * 40, "d" * 161, ["seo-description-length"]),
+    ],
+)
+def test_search_metadata_gets_warnings_never_errors(
+    title: str | None, description: str | None, expected: list[str]
+) -> None:
+    findings = lint_search_meta(title, description)
+    assert [finding.code for finding in findings] == expected
+    assert all(finding.severity == "warning" and finding.line is None for finding in findings)
+    assert (SEO_TITLE_TARGET, SEO_DESCRIPTION_RANGE) == (60, (120, 160))

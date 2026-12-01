@@ -25,6 +25,7 @@ from blogwriter.articles.versions import latest_version, read_version
 from blogwriter.db import Conflict, NotFound, Store
 from blogwriter.domain.articles import (
     MAX_ARTICLE_MARKDOWN_BYTES,
+    SEO_FIELDS,
     Article,
     ArticleMeta,
     ArticleVersion,
@@ -597,6 +598,126 @@ async def test_a_transition_stores_coalesced_autosave_content(store: Store) -> N
         S.PLANNED,
     )
     assert stored_version.note == "Revise from here."
+
+
+# --------------------------------------------------------------------------------------------
+# Search metadata (not content: the content hash leaves it out)
+# --------------------------------------------------------------------------------------------
+
+SEO_TITLE: Final = "Microsoft Entra Agent ID: scope agent tokens"
+SEO_DESCRIPTION: Final = (
+    "Microsoft Entra Agent ID scopes each agent token to one tool call, so one prompt injection "
+    "never spends a shared principal."
+)
+
+
+async def test_a_search_metadata_edit_is_a_version_with_the_same_content_hash(
+    store: Store,
+) -> None:
+    created = await create_article(store, now=T0)
+    first = await owner_save(
+        store,
+        created.doc.id,
+        if_match=created.etag,
+        base_version=0,
+        meta=ArticleMeta(title="T"),
+        markdown="Body.\n",
+        now=at(1),
+    )
+    sha = first.stored.doc.content_sha256
+    edited = await owner_save(
+        store,
+        created.doc.id,
+        if_match=first.stored.etag,
+        base_version=1,
+        meta=ArticleMeta(title="T", seo_title=SEO_TITLE, seo_description=SEO_DESCRIPTION),
+        markdown="Body.\n",
+        now=at(2),
+    )
+    article = edited.stored.doc
+    assert article.version == 2
+    assert article.meta.search_meta() == (SEO_TITLE, SEO_DESCRIPTION)
+    assert article.content_sha256 == sha == article.compute_sha256()
+    again = await owner_save(
+        store,
+        created.doc.id,
+        if_match=edited.stored.etag,
+        base_version=2,
+        meta=article.meta,
+        markdown="Body.\n",
+        now=at(3),
+    )
+    assert again.stored.etag == edited.stored.etag  # unchanged: nothing written
+    cleared = await owner_save(
+        store,
+        created.doc.id,
+        if_match=again.stored.etag,
+        base_version=2,
+        meta=ArticleMeta(title="T"),
+        markdown="Body.\n",
+        now=at(4),
+    )
+    assert cleared.stored.doc.version == 3
+    assert cleared.stored.doc.meta.search_meta() == (None, None)
+
+
+async def test_an_autosave_that_does_not_send_the_search_metadata_keeps_it(
+    store: Store,
+) -> None:
+    created = await create_article(store, now=T0)
+    first = await owner_save(
+        store,
+        created.doc.id,
+        if_match=created.etag,
+        base_version=0,
+        meta=ArticleMeta(title="T", seo_title=SEO_TITLE, seo_description=SEO_DESCRIPTION),
+        markdown="Body.\n",
+        now=at(1),
+    )
+    kept = await owner_save(
+        store,
+        created.doc.id,
+        if_match=first.stored.etag,
+        base_version=1,
+        meta=ArticleMeta(title="Retitled"),
+        markdown="Body.\n",
+        now=at(2),
+        keep_fields=SEO_FIELDS,
+    )
+    assert kept.stored.doc.meta.title == "Retitled"
+    assert kept.stored.doc.meta.search_meta() == (SEO_TITLE, SEO_DESCRIPTION)
+    with pytest.raises(ValueError, match="search metadata"):
+        await owner_save(
+            store,
+            created.doc.id,
+            if_match=kept.stored.etag,
+            base_version=2,
+            meta=ArticleMeta(),
+            markdown="Body.\n",
+            now=at(3),
+            keep_fields={"title"},
+        )
+
+
+async def test_pipeline_writes_and_restores_carry_the_search_metadata(store: Store) -> None:
+    stored = await make_article(store, S.DRAFTING)
+    first = await pipeline_write(
+        store, stored.doc.id, now=at(1), markdown="Text.\n", meta=ArticleMeta(title="T")
+    )
+    second = await pipeline_write(
+        store, stored.doc.id, now=at(2), meta=ArticleMeta(title="T", seo_title=SEO_TITLE)
+    )
+    assert second.doc.version == first.doc.version + 1
+    assert second.doc.content_sha256 == first.doc.content_sha256
+    assert (await read_version(store, stored.doc.id, second.doc.version)).doc.meta.seo_title == (
+        SEO_TITLE
+    )
+    review = await transition(store, stored.doc.id, S.IN_REVIEW, actor="pipeline", now=at(3))
+    restored = await restore_version(
+        store, stored.doc.id, first.doc.version, if_match=review.etag, now=at(4)
+    )
+    assert restored.doc.version == second.doc.version + 1
+    assert restored.doc.meta.seo_title is None
 
 
 # --------------------------------------------------------------------------------------------

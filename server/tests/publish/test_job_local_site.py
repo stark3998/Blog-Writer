@@ -176,9 +176,11 @@ async def test_a_verified_publish_pings_indexnow_through_the_egress_helper(
         "keyLocation": f"https://site.test/{TEST_INDEXNOW_KEY}.txt",
         "urlList": [
             f"https://site.test/blog/{SLUG}",
+            "https://site.test/",
             "https://site.test/blog",
             "https://site.test/sitemap.xml",
             "https://site.test/topics/agents",
+            "https://site.test/topics/identity",
         ],
     }
     assert site_of(harness).revalidated == [[SLUG]]  # verified on the site in this replica

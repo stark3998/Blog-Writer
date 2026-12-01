@@ -9,8 +9,8 @@ and the owner's documents, nothing a fetcher returned).
 
 Drafting and revising share a cached prefix (``cache_breakpoint`` on its last part): the voice
 guide, the brief and the selected stories, rendered deterministically so revise loops and owner
-revisions hit Anthropic's 1 hour prompt cache. Everything that varies (the plan, the interview,
-the draft, the notes) comes after the breakpoint.
+revisions hit Anthropic's 1 hour prompt cache. Everything that varies (the site's live articles
+to link, the plan, the interview, the draft, the notes) comes after the breakpoint.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from blogwriter.domain.research import Brief
 from blogwriter.domain.settings import FormatPack, Pillar
 from blogwriter.domain.stories import Interview, PovEntry, StoryEntry
 from blogwriter.domain.voice import StyleGuide
+from blogwriter.pipeline.links import LinkTargets
 from blogwriter.pipeline.models import CritiqueOut, InterviewOut, OutlineOut
 from blogwriter.pipeline.prompting import (
     CRITIQUE,
@@ -55,6 +56,7 @@ __all__ = [
     "render_brief",
     "render_interview",
     "render_outline",
+    "render_site_links",
     "revise_request",
     "selection_request",
     "slop_notes",
@@ -67,6 +69,13 @@ GUIDE_EXCERPT_CHARS: Final = 6000
 """The critic sees the head of the guide only (voice is judged, not imitated, there)."""
 _MAX_BANK_STORIES: Final = 25
 _MAX_BANK_POVS: Final = 25
+_CHECK_HINTS: Final = {
+    "link-not-live": (
+        "a link to the author's site that is not a live article. Link a URL listed in "
+        "<site_links> instead, or keep the text without the link"
+    ),
+}
+"""What the reviser reads for a dialect error whose fix is not "fix the construct"."""
 
 
 # --------------------------------------------------------------------------------------------
@@ -235,6 +244,28 @@ def render_outline(outline: Outline) -> str:
     return fenced("plan", "\n".join(lines))
 
 
+def render_site_links(links: LinkTargets | None) -> str | None:
+    """The author's live articles (most related first) and hubs the article may link to, each
+    with its exact URL, or ``None`` when there is no live article to link."""
+    if links is None or not links.articles:
+        return None
+    lines = ["Live articles on the author's site, most related first:"]
+    for target in links.articles:
+        lines += ["", f"- {target.url}", f"  Title: {target.title}"]
+        if target.excerpt:
+            lines.append(f"  About: {target.excerpt}")
+        tags = ", ".join(target.tags) or "none"
+        lines.append(f"  Pillar: {target.pillar or 'none'}; tags: {tags}")
+    hubs: list[str] = []
+    if links.topic_hub:
+        hubs.append(f"- The topic hub of this article's pillar: {links.topic_hub}")
+    if links.ignite_hub:
+        hubs.append(f"- The Microsoft Ignite 2026 hub: {links.ignite_hub}")
+    if hubs:
+        lines += ["", "Hubs (link at most one):", *hubs]
+    return fenced("site_links", "\n".join(lines))
+
+
 def _assignment(
     pack: FormatPack, pillar: Pillar, *, title: str | None, citation_ids: Sequence[str]
 ) -> str:
@@ -263,6 +294,11 @@ def _assignment(
 
 def _user(*parts: TextPart) -> tuple[Message, ...]:
     return (Message("user", parts),)
+
+
+def _site_links_part(links: LinkTargets | None) -> list[TextPart]:
+    text = render_site_links(links)
+    return [TextPart(text)] if text is not None else []
 
 
 # --------------------------------------------------------------------------------------------
@@ -375,16 +411,19 @@ def drafting_request(
     outline: Outline,
     pack: FormatPack,
     pillar: Pillar,
+    links: LinkTargets | None = None,
 ) -> Request:
-    """DRAFT: the cached prefix (style guide + brief + stories), then the assignment, the plan
-    and the interview answers. ``Sensitivity.ANONYMIZED``; the drafter only ever receives the
-    brief (never a source passage)."""
+    """DRAFT: the cached prefix (style guide + brief + stories), then the assignment, the site's
+    live articles and hubs to link (``links``, when there are any), the plan and the interview
+    answers. ``Sensitivity.ANONYMIZED``; the drafter only ever receives the brief (never a source
+    passage)."""
     tail = [
         TextPart(
             _assignment(
                 pack, pillar, title=outline.title, citation_ids=[c.id for c in brief.citations]
             )
         ),
+        *_site_links_part(links),
         TextPart(render_outline(outline)),
     ]
     answers = render_interview(interview)
@@ -422,7 +461,11 @@ def _checks_text(
         )
     for error in errors:
         where = f" (line {error.line})" if error.line is not None else ""
-        lines.append(f"- Markdown dialect error {error.code}{where}: fix the construct.")
+        hint = _CHECK_HINTS.get(error.code)
+        if hint is not None:
+            lines.append(f"- {error.code}{where}: {hint}.")
+        else:
+            lines.append(f"- Markdown dialect error {error.code}{where}: fix the construct.")
     for note in slop:
         lines.append(f'- {note.code}: {note.message} At: "{note.excerpt}"')
     return fenced("checks", "\n".join(lines)) if lines else None
@@ -455,13 +498,16 @@ def revise_request(
     words: int,
     errors: Sequence[LintIssue] = (),
     slop: Sequence[SlopNote] = (),
+    links: LinkTargets | None = None,
 ) -> Request:
-    """REVISE in the critique loop: the cached prefix, then the plan, the draft, the critic's
-    notes and the automatic checks."""
+    """REVISE in the critique loop: the cached prefix, then the site's live articles and hubs
+    to link (``links``, when there are any), the plan, the draft, the critic's notes and the
+    automatic checks."""
     tail = [
         TextPart(
             _assignment(pack, pillar, title=title, citation_ids=[c.id for c in brief.citations])
-        )
+        ),
+        *_site_links_part(links),
     ]
     if outline is not None:
         tail.append(TextPart(render_outline(outline)))
@@ -498,11 +544,16 @@ def owner_revise_request(
     title: str | None,
     draft: str,
     instruction: str,
+    links: LinkTargets | None = None,
 ) -> Request:
-    """REVISE for the owner's instruction (``pipeline.revise``): the cached prefix, the draft
-    and the instruction (already cleared by the blocklist in the route)."""
+    """REVISE for the owner's instruction (``pipeline.revise``): the cached prefix, the site's
+    live articles and hubs to link (``links``, when there are any), the draft and the
+    instruction (already cleared by the blocklist in the route)."""
     cited = [c.id for c in brief.citations] if brief is not None else []
-    tail = [TextPart(_assignment(pack, pillar, title=title, citation_ids=cited))]
+    tail = [
+        TextPart(_assignment(pack, pillar, title=title, citation_ids=cited)),
+        *_site_links_part(links),
+    ]
     answers = render_interview(interview)
     if answers is not None:
         tail.append(TextPart(answers))

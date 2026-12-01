@@ -335,6 +335,10 @@ def illustrations_job_id(article_id: str, token: str) -> str:
 # --------------------------------------------------------------------------------------------
 
 
+def _is_false(value: object) -> bool:
+    return value is False
+
+
 class JsonPayload(DomainModel):
     """A JSON object passed through the jobs API (inputs, ``provide_input`` values)."""
 
@@ -408,6 +412,14 @@ class PublishInput(ArticleJobInput):
     holds when it starts later than :data:`PUBLISH_MAX_LATENESS` after this."""
     auto: bool = False
     """Auto-publish path: needs the veto notice's delivery receipt."""
+    minor: bool = Field(default=False, exclude_if=_is_false)
+    """The owner marked this republish minor: the published ``contentModifiedAt`` stays.
+    Ignored on the auto path (an auto-publish is never minor). Left out when false, so inputs
+    without it serialize as before."""
+    override_rate_limit: bool = False
+    """The owner lifted the limit of new articles per 7 days for this publish (approve or
+    publish-now with ``overrideRateLimit``). Honoured only for an owner's publish
+    (``origin: owner``, not ``auto``): auto-publish never overrides it."""
 
 
 class IllustrationsInput(ArticleJobInput):

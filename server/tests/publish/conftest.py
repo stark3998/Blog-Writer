@@ -74,6 +74,7 @@ def published_doc(full_article_html: str) -> DocFactory:
         "sourceType": "original",
         "publishedAt": "2026-11-20T14:30:00Z",
         "updatedAt": "2026-11-24T09:15:00Z",
+        "contentModifiedAt": "2026-11-22T10:00:00Z",
         "date": "2026-11-20",
         "tags": front["tags"],
         "pillar": front["pillar"],

@@ -3,7 +3,10 @@
 A prompt's version is its file name without ``.md`` (``draft.v1``) and is recorded as
 ``promptVersion`` on the ``servedBy`` record of what it produced. Change a prompt only by adding
 a new version file and pointing the constant at it (``tests/pipeline/goldens/prompts.json`` pins
-the hash of every shipped version).
+the hash of every shipped version). Retired versions stay as they shipped, so a ``promptVersion``
+on an older draft still names the exact text: ``draft.v1`` and ``revise.v1`` forbade every link
+that the brief does not cite; ``draft.v2`` and ``revise.v2`` add links to the site's live
+articles (``<site_links>``).
 
 Untrusted or owner-supplied text never goes into a system prompt: it travels in the user turn,
 inside a delimited section (:func:`fenced`) that the system prompt declares to be data. A copy of
@@ -32,10 +35,10 @@ __all__ = [
 ]
 
 INTERVIEW: Final = "interview.v1"
-OUTLINE: Final = "outline.v1"
-DRAFT: Final = "draft.v1"
+OUTLINE: Final = "outline.v2"
+DRAFT: Final = "draft.v2"
 CRITIQUE: Final = "critique.v1"
-REVISE: Final = "revise.v1"
+REVISE: Final = "revise.v2"
 SELECTION: Final = "selection.v1"
 PROMPT_NAMES: Final = (INTERVIEW, OUTLINE, DRAFT, CRITIQUE, REVISE, SELECTION)
 

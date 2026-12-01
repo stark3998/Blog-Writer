@@ -17,6 +17,7 @@ from blogwriter.domain.settings import Blocklist, BlocklistTerm, EmployerPolicy
 from blogwriter.domain.testing import SAMPLE_NOW, FakeClassifier, sample_document
 from blogwriter.gates.confidentiality import (
     blocklist_gate_findings,
+    classified_text,
     classifier_draft,
     forbidden_topic_findings,
 )
@@ -81,6 +82,20 @@ def test_the_details_and_media_are_checked_too() -> None:
     assert_never_echoes(findings)
 
 
+def test_the_search_metadata_is_checked_too() -> None:
+    """It ships as the page's ``seo`` but is not in the composed document."""
+    meta = SAMPLE_META.model_copy(update={"seo_description": f"How {BLOCKED_TERM} moved to Entra."})
+    doc = article("Clean body.\n", meta=meta)
+    for text in (
+        prepare_text(meta, doc.markdown),
+        prepare_text(meta.model_copy(update={"slug": None}), doc.markdown),
+    ):
+        findings = blocklist_gate_findings(text, doc, BLOCKLIST)
+        assert [(f.ref, f.start) for f in findings] == [("client-1", None)]
+        assert findings[0].message.startswith("In the search title or description")
+        assert_never_echoes(findings)
+
+
 def test_incomplete_meta_is_still_checked() -> None:
     meta = SAMPLE_META.model_copy(update={"slug": None, "excerpt": f"About {BLOCKED_TERM}."})
     doc = article(f"{BLOCKED_TERM} again.\n", meta=meta)
@@ -113,6 +128,26 @@ def test_forbidden_topics_block_overridably_by_number() -> None:
     assert forbidden_topic_findings(prepare_text(SAMPLE_META, "Layoff math."), policy) == []
 
 
+def test_forbidden_topics_in_the_search_metadata_are_found_too() -> None:
+    """The search title and description ship as the page's ``seo``, outside the document."""
+    policy = EmployerPolicy.default(SAMPLE_NOW).model_copy(
+        update={"forbidden_topics": ["quarterly earnings", "layoffs"]}
+    )
+    meta = SAMPLE_META.model_copy(
+        update={"seo_description": "What the layoffs meant for 2,000 apps on Okta and Entra."}
+    )
+    for text in (
+        prepare_text(meta, "A clean body.\n"),
+        prepare_text(meta.model_copy(update={"slug": None}), "A clean body.\n"),
+    ):
+        findings = forbidden_topic_findings(text, policy)
+        assert [(f.code, f.ref, f.start, f.overridable) for f in findings] == [
+            ("forbidden-topic", "topic-2", None, True)
+        ]
+        assert findings[0].message.startswith("In the search title or description: ")
+        assert "layoff" not in findings[0].message.lower()
+
+
 ORIGIN: Origin = "owner"
 
 
@@ -121,7 +156,43 @@ async def test_a_passing_classifier_adds_nothing() -> None:
     text = prepare_text(SAMPLE_META, "A clean body.\n")
     draft = await classifier_draft(text, classifier=classifier, origin=ORIGIN, job_id="job-1")
     assert draft.findings == []
-    assert classifier.calls == [((text.checked,), "owner")]  # the exact bytes that ship
+    # The exact bytes that ship: the document, then the search title and description.
+    assert classifier.calls == [((classified_text(text),), "owner")]
+    assert SAMPLE_META.seo_title is not None
+    assert SAMPLE_META.seo_description is not None
+    assert classified_text(text) == "\n\n".join(
+        [text.checked, SAMPLE_META.seo_title, SAMPLE_META.seo_description]
+    )
+    plain = prepare_text(SAMPLE_META.model_copy(update={"seo_title": None}), "A clean body.\n")
+    assert classified_text(plain).endswith(f"\n\n{SAMPLE_META.seo_description}")
+    bare = SAMPLE_META.model_copy(update={"seo_title": None, "seo_description": None})
+    no_search = prepare_text(bare, "A clean body.\n")
+    assert classified_text(no_search) == no_search.checked
+
+
+async def test_the_classifier_reads_the_search_metadata_too() -> None:
+    """A combination of details in the search description is seen with the document (it is
+    not in it): its finding says where, without a span (spans index the body)."""
+    meta = SAMPLE_META.model_copy(
+        update={"seo_description": "How a bank in Ohio moved 2,000 apps from Okta to Entra."}
+    )
+    text = prepare_text(meta, "A clean body.\n")
+    draft = await classifier_draft(
+        text, classifier=FakeClassifier(flag="bank in Ohio"), origin=ORIGIN, job_id=None
+    )
+    assert [f.code for f in draft.findings] == ["confidential-detail"]
+
+    classified = classified_text(text)
+    start = classified.index("bank in Ohio")
+    located = Finding(
+        code="mosaic", severity="block", message="Too specific.", start=start, end=start + 12
+    )
+    draft = await classifier_draft(
+        text, classifier=FlaggingClassifier([located]), origin=ORIGIN, job_id=None
+    )
+    (finding,) = draft.findings
+    assert (finding.start, finding.end, finding.overridable) == (None, None, True)
+    assert finding.message.startswith("In the search title or description: ")
 
 
 async def test_a_flagged_mosaic_blocks_overridably() -> None:

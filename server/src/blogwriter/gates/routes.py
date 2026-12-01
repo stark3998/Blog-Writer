@@ -11,7 +11,8 @@ GET      ``/api/articles/{id}/gates``                  ``GatesView`` (the articl
 POST     ``/api/articles/{id}/gates/{gate}/override``  ``{reason}`` + If-Match (article etag):
                                                        ``Versioned[Article]``; 409
                                                        ``not_overridable``, ``report_stale``
-POST     ``/api/gates/lint``                           ``{findings[]}`` (``lint_text`` plus the
+POST     ``/api/gates/lint``                           ``{findings[]}`` (``lint_text`` with the
+                                                       site's live articles, plus the
                                                        blocklist, in a thread; no AI, no
                                                        network); 413 ``markdown_too_large``
 GET      ``/api/gates/standards``                      ``Versioned[StandardsCatalog]`` (the seed
@@ -68,6 +69,7 @@ from blogwriter.gates.deterministic import lint_text
 from blogwriter.gates.document import prepare_text
 from blogwriter.gates.run import GatesView, gates_view, report_matches
 from blogwriter.gates.standards import seed_catalog
+from blogwriter.publish.links import live_articles
 
 __all__ = ["LintIn", "LintOut", "OverrideIn", "get_router"]
 
@@ -130,9 +132,16 @@ def _lint_with_blocklist(
     pillars: PillarSettings,
     blocklist: Blocklist,
     slop: SlopChecker,
+    live_slugs: frozenset[str],
 ) -> list[Finding]:
     findings = lint_text(
-        lint_in.meta, lint_in.markdown, brief=brief, catalog=catalog, pillars=pillars, slop=slop
+        lint_in.meta,
+        lint_in.markdown,
+        brief=brief,
+        catalog=catalog,
+        pillars=pillars,
+        slop=slop,
+        live_slugs=live_slugs,
     )
     text = prepare_text(lint_in.meta, lint_in.markdown)
     findings.extend(blocklist_text_findings(text, blocklist))
@@ -238,6 +247,7 @@ def get_router() -> APIRouter:
                 if body.brief_id is not None
                 else None
             )
+            live = await live_articles(store, now=stamp)
         findings = await asyncio.to_thread(
             _lint_with_blocklist,
             body,
@@ -246,6 +256,7 @@ def get_router() -> APIRouter:
             pillars=pillars,
             blocklist=blocklist,
             slop=slop,
+            live_slugs=frozenset(entry.slug for entry in live),
         )
         return LintOut(findings=findings)
 

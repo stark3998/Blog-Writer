@@ -559,7 +559,7 @@ def convert_draft(
     }
     try:
         content_sha256 = article_sha256(
-            ArticleMeta.model_validate(meta_fields).model_dump(mode="json", by_alias=True), body
+            ArticleMeta.model_validate(meta_fields).content_dump(), body
         )
     except ValidationError:
         return conversion.fail("invalid_meta", "/meta")

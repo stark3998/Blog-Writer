@@ -138,7 +138,7 @@ async def run_gates_detailed(
     now = services.clock.now()
     stamp = to_iso(now)
     content_sha256 = article.compute_sha256()
-    inputs = await load_inputs(services.store, article, now=stamp)
+    inputs = await load_inputs(services.store, article, now=stamp, site=True)
     checks = await asyncio.to_thread(
         deterministic_checks,
         article,

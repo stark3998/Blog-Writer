@@ -34,6 +34,7 @@ from blogwriter.pipeline.testing import (
     wait_job,
 )
 from blogwriter.pipeline.text import bind_citations, clean_draft
+from blogwriter.publish.testing import live_doc, seed_published
 
 from .conftest import WRITE
 
@@ -285,6 +286,7 @@ async def test_an_owner_revision_runs_and_returns_to_review(
     client: httpx.AsyncClient, services: FakeServices, ai: ScriptedModelRunner
 ) -> None:
     await seed_world(services)
+    await seed_published(services.store, live_doc("mcp-gateway", pillar="agents"))
     brief = sample_brief()
     await create_doc(services.store, brief)
     article = await new_article(services, status=S.IN_REVIEW, brief_id=brief.id, markdown=BODY)
@@ -323,6 +325,9 @@ async def test_an_owner_revision_runs_and_returns_to_review(
     assert "<author_instruction>\nSay the agents were internal ones.\n</author_instruction>" in (
         request.messages[0].text
     )
+    # The site's live articles to link (site-relative: no site origin is configured here).
+    assert "<site_links>" in request.messages[0].text
+    assert "\n- /blog/mcp-gateway\n" in request.messages[0].text
     assert [p.title for p, _ in services.notifier.sent] == ["Your revised article is ready"]
 
 

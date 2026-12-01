@@ -10,6 +10,11 @@ status and ``corrections``), planner (``veto``) and the illustrations job (``ill
 lives in :class:`ArticleMeta` and :func:`blogwriter.domain.compose.compose_document` builds the
 canonical document (gates, publish and export use that one function). The server caps the body
 at 512 KiB of UTF-8.
+
+``ArticleMeta`` also carries the **search metadata** (``seoTitle``, ``seoDescription``: the
+published ``seo.metaTitle`` and ``seo.metaDescription``). It is not part of the dialect
+frontmatter and not content: the content hash leaves it out (:meth:`ArticleMeta.content_dump`),
+so refreshing it never makes a gate report, an attestation or an approval stale.
 """
 
 from __future__ import annotations
@@ -52,7 +57,10 @@ __all__ = [
     "MAX_EMBEDDING_DIMENSIONS",
     "MAX_ILLUSTRATIONS",
     "MAX_ILLUSTRATION_ALT",
+    "MAX_SEO_DESCRIPTION",
+    "MAX_SEO_TITLE",
     "PUBLISHED_MARKER_NAME",
+    "SEO_FIELDS",
     "Article",
     "ArticleMeta",
     "ArticleVersion",
@@ -74,6 +82,7 @@ __all__ = [
     "autosave_snapshot_due",
     "check_article_transition",
     "has_published_marker",
+    "is_plain_line",
     "versions_to_prune",
 ]
 
@@ -81,8 +90,30 @@ MAX_ARTICLE_MARKDOWN_BYTES: Final = 512 * 1024
 """Same cap as ``blogwriter.publish.contract.MAX_MARKDOWN_BYTES``."""
 MAX_EMBEDDING_DIMENSIONS: Final = 3072
 """``text-embedding-3-large`` is used at 1024 dimensions; anything up to its native size fits."""
+MAX_SEO_TITLE: Final = 70
+"""Hard cap on ``ArticleMeta.seo_title``. The outline aims at 60 and the lint warns above 60
+(``blogwriter.publish.lint.lint_search_meta``); search engines cut longer titles."""
+MAX_SEO_DESCRIPTION: Final = 170
+"""Hard cap on ``ArticleMeta.seo_description``. The outline aims at 120-155 and the lint warns
+outside 120-160."""
+SEO_FIELDS: Final = frozenset({"seo_title", "seo_description"})
+"""The search metadata on :class:`ArticleMeta`: not content, so not in the content hash."""
+
+_NOT_PLAIN_LINE_RE: Final = re.compile(
+    r"[<\x00-\x1f\x7f-\x9f\u2028\u2029\ufeff\ufffe\uffff\ud800-\udfff]"
+)
 
 type TagSlug = Annotated[Slug, Field(max_length=40)]
+
+
+def is_plain_line(value: str) -> bool:
+    """Whether ``value`` is the published-blogs contract's plain text (``$defs/plainText``): not
+    empty, one line, no ``<``, no control characters and no whitespace at either end."""
+    return value != "" and value == value.strip() and _NOT_PLAIN_LINE_RE.search(value) is None
+
+
+def _is_none(value: object) -> bool:
+    return value is None
 
 
 class SeriesRef(DomainModel):
@@ -99,8 +130,9 @@ class SeriesRef(DomainModel):
 
 
 class ArticleMeta(DomainModel):
-    """The frontmatter fields (dialect section 2). Optional while drafting; all but ``series``
-    are required to publish (:meth:`missing_for_publish`)."""
+    """The frontmatter fields (dialect section 2) plus the search metadata. Optional while
+    drafting; all but ``series`` and the search metadata are required to publish
+    (:meth:`missing_for_publish`)."""
 
     title: str | None = Field(default=None, min_length=1, max_length=150)
     slug: Slug | None = None
@@ -109,6 +141,17 @@ class ArticleMeta(DomainModel):
     format: Annotated[Slug, Field(max_length=40)] | None = None
     tags: list[TagSlug] = Field(default_factory=list[str], max_length=10)
     series: SeriesRef | None = None
+    seo_title: str | None = Field(
+        default=None, min_length=1, max_length=MAX_SEO_TITLE, exclude_if=_is_none
+    )
+    """The search result title (published ``seo.metaTitle``, the page's ``<title>``): the
+    official product or feature name and the task searchers type, no brand suffix. Plain text
+    (:func:`is_plain_line`). Left out when unset, so metadata without it serializes as before."""
+    seo_description: str | None = Field(
+        default=None, min_length=1, max_length=MAX_SEO_DESCRIPTION, exclude_if=_is_none
+    )
+    """The search result snippet (published ``seo.metaDescription``): its first clause names the
+    product and the outcome. Plain text, left out when unset."""
 
     @field_validator("tags")
     @classmethod
@@ -116,6 +159,26 @@ class ArticleMeta(DomainModel):
         if len(value) != len(set(value)):
             raise ValueError("tags must be unique")
         return value
+
+    @field_validator("seo_title", "seo_description")
+    @classmethod
+    def _plain_line(cls, value: str | None) -> str | None:
+        if value is not None and not is_plain_line(value):
+            raise ValueError(
+                "must be one line of plain text: no '<', line breaks or control characters, "
+                "and no spaces at the start or end"
+            )
+        return value
+
+    def content_dump(self) -> dict[str, object]:
+        """The metadata the content hash covers (camelCase JSON): everything but the search
+        metadata (:data:`SEO_FIELDS`), which may change without a new version or a new gate
+        run."""
+        return self.model_dump(mode="json", by_alias=True, exclude=set(SEO_FIELDS))
+
+    def search_meta(self) -> tuple[str | None, str | None]:
+        """``(seo_title, seo_description)``: what a content-hash comparison does not see."""
+        return self.seo_title, self.seo_description
 
     def missing_for_publish(self) -> list[str]:
         """Names (camelCase) of the frontmatter fields a published article needs."""
@@ -297,6 +360,12 @@ class PublishState(DomainModel):
     slug: Slug | None = None
     live: bool = False
     published_at: Timestamp | None = None
+    content_modified_at: Timestamp | None = None
+    """When the published content last changed substantively (published ``contentModifiedAt``):
+    the first publication, then each republish whose content differs from the last published
+    one, unless the owner marked it minor (credits, links, typo fixes; auto-publish never is).
+    The owner may set it directly (``PATCH .../published-meta``, never before ``published_at``).
+    ``None`` for articles published before it was tracked: the document says ``publishedAt``."""
     last_published_at: Timestamp | None = None
     last_published_version: int | None = Field(default=None, ge=1)
     last_published_sha256: Sha256Hex | None = None
@@ -309,6 +378,11 @@ class PublishState(DomainModel):
     auto: bool = False
     """Approved on the auto-publish path (pipeline finalize): the veto notice and the publish
     check select on it. The approve and publish-now routes set it to ``False``."""
+    minor: bool | None = Field(default=None, exclude_if=_is_none)
+    """``True`` when the owner marked the approved publish minor (approve or publish-now with
+    ``minor``): the republish keeps ``contentModifiedAt``. A publish-now of the approved
+    article, or a retry after a failed publish, keeps this choice unless it says otherwise;
+    cleared (``None``, left out) when the publish is recorded."""
     last_operation: Literal["publish", "unpublish"] | None = None
     """What the publish job did last; a retry from ``publish_failed`` repeats it."""
     job_id: str | None = None
@@ -478,8 +552,9 @@ class Article(Document):
         return f"{MediaRef.URL_PREFIX}{name}" in self.markdown
 
     def compute_sha256(self) -> str:
-        """:func:`~blogwriter.domain.hashing.article_sha256` of the current meta and body."""
-        return article_sha256(self.meta.model_dump(mode="json", by_alias=True), self.markdown)
+        """:func:`~blogwriter.domain.hashing.article_sha256` of the current meta (without the
+        search metadata: :meth:`ArticleMeta.content_dump`) and body."""
+        return article_sha256(self.meta.content_dump(), self.markdown)
 
     @property
     def writer(self) -> Writer:

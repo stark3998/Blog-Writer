@@ -9,7 +9,8 @@ The binding description is ``docs/v2/build/contract.md``. Modules:
   :mod:`.stories`, :mod:`.voice`, :mod:`.research`, :mod:`.signals` (sources, signals, ideas),
   :mod:`.articles`, :mod:`.posts`, :mod:`.planner` (week plans, reminders),
   :mod:`.engagement`, :mod:`.analytics`, :mod:`.ephemeral`, :mod:`.backups`, :mod:`.seeds`
-  (the v1 migration's proposals for kb and voice).
+  (the v1 migration's proposals for kb and voice), :mod:`.publishing` (the ledger of first
+  publishes).
 - Pure helpers: :mod:`.hashing` (approval hash, article hash, URL normalization),
   :mod:`.weeks` (DST, weeks), :mod:`.confidentiality` (blocklist matching, fail closed, the
   AI-use gate), and the calibration functions in :mod:`.settings`.
@@ -73,6 +74,7 @@ from blogwriter.domain.ephemeral import OAuthState, SeedText
 from blogwriter.domain.hashing import approval_hash, article_sha256, normalize_url, url_sha256
 from blogwriter.domain.planner import Reminder, WeekPlan
 from blogwriter.domain.posts import Post, Slot
+from blogwriter.domain.publishing import FirstPublishLedger
 from blogwriter.domain.research import Brief, QuickSearch, ResearchRun
 from blogwriter.domain.seeds import KbSeed, VoiceSeed
 from blogwriter.domain.settings import (
@@ -122,6 +124,7 @@ DOCUMENT_TYPES: tuple[type[Document], ...] = (
     StandardsCatalog,
     ProfileChecklist,
     BackupStatus,
+    FirstPublishLedger,
     KbSeed,
     Experiment,
     InsightSuggestion,
@@ -185,6 +188,7 @@ __all__ = [
     "Experiment",
     "ExpiringDocument",
     "Finding",
+    "FirstPublishLedger",
     "FormatPacks",
     "GateName",
     "GateReport",

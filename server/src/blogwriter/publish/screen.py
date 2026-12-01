@@ -6,8 +6,9 @@ previewing re-check the current blocklist on what actually ships. It is determin
 (``domain.confidentiality``): the terms never leave the process, findings name them by id.
 
 - :func:`article_texts`: what an article sends out, by field: the composed document
-  (``compose_document``: title, excerpt, slug, tags, series and the body), the media alt texts and
-  names, the correction notes and the footer disclaimer. The approve route and the ``check``
+  (``compose_document``: title, excerpt, slug, tags, series and the body), the search metadata
+  (``seo``: not in the document, nor in what gate 3 read), the media alt texts and names, the
+  correction notes and the footer disclaimer. The approve route and the ``check``
   step of ``publish.article`` screen it (``check_texts``: ``BlocklistNotConfigured`` when the
   owner never saved the list, ``ConfidentialText`` on a hit).
 - :func:`document_texts`: every text value of a built published-blogs document (the HTML as
@@ -15,21 +16,45 @@ previewing re-check the current blocklist on what actually ships. It is determin
   publishers ship there too).
 - :func:`cleared_title`: an article title for a push notice only when the current blocklist
   clears it (else the notice names no title).
+- :func:`search_topic_findings`: the employer policy's forbidden topics in the search title and
+  description, which are not content (an edit after the gates ran leaves the report valid):
+  approving and the in-place refresh of a live article's search metadata refuse them (422
+  ``forbidden_topic``) and the ``check`` step holds (``forbidden_topic``), unless the owner's
+  override of gate 3 acknowledged that topic (:func:`acknowledged_topics`).
 """
 
 from __future__ import annotations
 
 import html
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Final, cast
 
-from blogwriter.domain.articles import Article, Correction
+from blogwriter.core.errors import JsonValue, ProblemError
+from blogwriter.domain.articles import Article, Correction, GateName, GateReport
+from blogwriter.domain.common import Finding
 from blogwriter.domain.compose import FrontmatterError, MetaIncomplete, compose_document
-from blogwriter.domain.confidentiality import blocklist_hit
-from blogwriter.domain.settings import Blocklist
+from blogwriter.domain.confidentiality import (
+    FORBIDDEN_TOPIC_CODE,
+    blocklist_hit,
+    forbidden_topic_findings,
+)
+from blogwriter.domain.settings import Blocklist, EmployerPolicy
 
-__all__ = ["article_texts", "cleared_title", "document_texts"]
+__all__ = [
+    "FORBIDDEN_TOPIC_PROBLEM",
+    "acknowledged_topics",
+    "article_texts",
+    "cleared_title",
+    "document_texts",
+    "forbidden_topic_problem",
+    "search_texts",
+    "search_topic_findings",
+]
+
+FORBIDDEN_TOPIC_PROBLEM: Final = "forbidden_topic"
+"""The problem code (422) and the publish job's hold code for a forbidden topic in the search
+metadata (:func:`search_topic_findings`)."""
 
 _TAG_RE: Final = re.compile(r"<[^>]*>")
 _SKIPPED_KEYS: Final = frozenset({"htmlContent"})
@@ -68,6 +93,7 @@ def article_texts(
     except (MetaIncomplete, FrontmatterError):
         texts.update(_details(article))
         texts["markdown"] = article.markdown
+    texts.update(search_texts(article.meta.seo_title, article.meta.seo_description))
     for index, media in enumerate(article.media):
         for name, value in (
             ("altText", media.alt_text),
@@ -85,6 +111,70 @@ def article_texts(
         if value:
             texts[name] = value
     return texts
+
+
+def search_texts(seo_title: str | None, seo_description: str | None) -> dict[str, str]:
+    """The search metadata by field (``meta.seoTitle``, ``meta.seoDescription``), the set
+    ones only."""
+    texts: dict[str, str] = {}
+    for name, value in (("meta.seoTitle", seo_title), ("meta.seoDescription", seo_description)):
+        if value:
+            texts[name] = value
+    return texts
+
+
+def acknowledged_topics(report: GateReport | None) -> frozenset[str]:
+    """The forbidden topics (``topic-<n>``) the owner overrode gate 3 for: its
+    ``forbidden-topic`` findings, when the gate is overridden."""
+    result = report.result(GateName.CONFIDENTIALITY) if report is not None else None
+    if result is None or result.override is None:
+        return frozenset()
+    return frozenset(
+        finding.ref
+        for finding in result.findings
+        if finding.code == FORBIDDEN_TOPIC_CODE and finding.ref is not None
+    )
+
+
+def search_topic_findings(
+    texts: Mapping[str, str], policy: EmployerPolicy, *, acknowledged: Collection[str] = ()
+) -> dict[str, list[Finding]]:
+    """The employer policy's forbidden topics in the search metadata (``texts``:
+    :func:`search_texts`), by field, minus the ``acknowledged`` ones (:func:`acknowledged_topics`).
+
+    Gate 3 reads the search title and description too, but they are not content: an edit after
+    the gates ran leaves the report valid. So approving, the publish check and the in-place
+    refresh of a live article's search metadata read them again (findings name the topic by
+    number, never quote it)."""
+    found: dict[str, list[Finding]] = {}
+    for name, value in texts.items():
+        hits = [
+            finding
+            for finding in forbidden_topic_findings(value, policy)
+            if finding.ref not in acknowledged
+        ]
+        if hits:
+            found[name] = hits
+    return found
+
+
+def forbidden_topic_problem(findings: Mapping[str, Sequence[Finding]]) -> ProblemError:
+    """422 ``forbidden_topic``: the findings by field (``meta.seoTitle``,
+    ``meta.seoDescription``), topic numbers only, as ``confidential_text`` reports them."""
+    items: list[JsonValue] = [
+        {"field": name, **finding.model_dump(mode="json", exclude_none=True)}
+        for name, found in findings.items()
+        for finding in found
+    ]
+    return ProblemError(
+        422,
+        code=FORBIDDEN_TOPIC_PROBLEM,
+        detail=(
+            "The search title or description touches a topic your employer policy forbids. "
+            "Change it, or run the gates and override Confidentiality with a reason."
+        ),
+        extensions={"findings": items},
+    )
 
 
 def _html_text(fragment: str) -> str:

@@ -9,7 +9,8 @@ the portfolio (see ``contracts/README.md``):
 
 :func:`validate_published_doc` runs the schema with format checking, then the invariants JSON
 Schema cannot express: ``id == slug``, redirect rules, no timestamp in the future, real calendar
-dates, ``series.total >= series.part``, unique ``toc``/``citations`` ids, ordered corrections,
+dates, ``publishedAt <= contentModifiedAt <= updatedAt``, ``series.total >= series.part``,
+unique ``toc``/``citations`` ids, ordered corrections,
 asset locations, every site-relative media reference listed in ``assets``, ``toc`` equal to the
 h2/h3 headings of ``htmlContent``, ``htmlContent`` a self-contained fragment inside the sanitizer
 profile, and the Cosmos DB item size. Writers call it before every upsert and refuse to write on
@@ -882,12 +883,13 @@ class _Invariants:
             self._add("redirect-to-self", "/redirectTo", "must name another document, not this one")
 
     def _instants(self) -> None:
-        for key in ("publishedAt", "updatedAt"):
+        instants: dict[str, datetime] = {}
+        for key in ("publishedAt", "updatedAt", "contentModifiedAt"):
             value = self._doc.get(key)
             if not isinstance(value, str) or not self._matches("utcTimestamp", value):
                 continue
             try:
-                instant = datetime(
+                instants[key] = datetime(
                     int(value[0:4]),
                     int(value[5:7]),
                     int(value[8:10]),
@@ -898,11 +900,8 @@ class _Invariants:
                 )
             except ValueError:
                 self._add("invalid-timestamp", f"/{key}", "is not a real calendar date and time")
-                continue
-            if key == "publishedAt":
-                self._published = instant
-            else:
-                self._updated = instant
+        self._published = instants.get("publishedAt")
+        self._updated = instants.get("updatedAt")
         horizon = self._now + FUTURE_TOLERANCE
         published, updated = self._published, self._updated
         if self._doc.get("status") == "published" and published is not None and published > horizon:
@@ -916,6 +915,19 @@ class _Invariants:
             self._add("updated-in-future", "/updatedAt", "is in the future")
         if published is not None and updated is not None and updated < published:
             self._add("updated-before-published", "/updatedAt", "is earlier than publishedAt")
+        modified = instants.get("contentModifiedAt")
+        if modified is not None and published is not None and modified < published:
+            self._add(
+                "content-modified-before-published",
+                "/contentModifiedAt",
+                "is earlier than publishedAt (it is publishedAt until the content changes)",
+            )
+        if modified is not None and updated is not None and modified > updated:
+            self._add(
+                "content-modified-after-updated",
+                "/contentModifiedAt",
+                "is later than updatedAt (the last write)",
+            )
 
     def _full_date(self, value: object) -> date | None:
         if not isinstance(value, str) or not self._matches("fullDate", value):

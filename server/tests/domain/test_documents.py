@@ -29,6 +29,7 @@ OWNERS = {
     "linkedin",
     "backups",
     "pipeline",
+    "publish",
     "planner",
     "engagement",
     "analytics",

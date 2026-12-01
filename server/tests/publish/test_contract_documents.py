@@ -249,6 +249,7 @@ CASES: Final = [
         ("updated-in-future", "/updatedAt"),
         ("date-mismatch", "/date"),
         ("correction-date-out-of-range", "/corrections/0/date"),
+        ("content-modified-before-published", "/contentModifiedAt"),
     ),
     case(
         "updatedAt in the future",
@@ -260,6 +261,44 @@ CASES: Final = [
         "updatedAt before publishedAt",
         {("updatedAt",): "2026-11-20T14:29:59Z", ("corrections",): []},
         ("updated-before-published", "/updatedAt"),
+        ("content-modified-after-updated", "/contentModifiedAt"),
+    ),
+    case(
+        "contentModifiedAt before publishedAt",
+        {("contentModifiedAt",): "2026-11-20T14:29:59Z"},
+        ("content-modified-before-published", "/contentModifiedAt"),
+    ),
+    case(
+        "contentModifiedAt after updatedAt",
+        {("contentModifiedAt",): "2026-11-24T09:15:01Z"},
+        ("content-modified-after-updated", "/contentModifiedAt"),
+    ),
+    case(
+        "contentModifiedAt in the future",
+        {("contentModifiedAt",): "2026-11-27T12:00:00Z"},
+        ("content-modified-after-updated", "/contentModifiedAt"),
+    ),
+    case(
+        "contentModifiedAt not a real day",
+        {("contentModifiedAt",): "2026-11-31T10:00:00Z"},
+        ("invalid-timestamp", "/contentModifiedAt"),
+    ),
+    case(
+        "contentModifiedAt with fractional seconds",
+        {("contentModifiedAt",): "2026-11-22T10:00:00.000Z"},
+        ("schema-pattern", "/contentModifiedAt"),
+    ),
+    case(
+        "contentModifiedAt on a redirect stub",
+        {("contentModifiedAt",): "2026-11-25T08:00:00Z"},
+        ("schema-status-fields", "/contentModifiedAt"),
+        base="redirect",
+    ),
+    case(
+        "contentModifiedAt on a tombstone",
+        {("contentModifiedAt",): "2026-11-25T08:00:00Z"},
+        ("schema-status-fields", "/contentModifiedAt"),
+        base="unpublished",
     ),
     case(
         "updatedAt missing",
@@ -678,6 +717,8 @@ def test_every_invariant_code_has_a_bad_sample() -> None:
         "published-in-future",
         "updated-in-future",
         "updated-before-published",
+        "content-modified-before-published",
+        "content-modified-after-updated",
         "date-mismatch",
         "series-total-before-part",
         "duplicate-toc-id",

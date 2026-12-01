@@ -8,14 +8,22 @@
 | POST | ``/unpublish`` | If-Match; 202 ``{jobId}`` |
 | POST | ``/staging-preview`` | 202 ``{jobId}``; 503 ``portfolio_not_configured`` |
 | GET | ``/publish-status`` | ``PublishStatusOut`` (no writes) |
+| PATCH | ``/published-meta`` | ``PublishedMetaIn``, If-Match; ``PublishedMetaOut``; live only |
+
+``overrideRateLimit`` (approve and publish-now) lifts the publish job's limit of new articles in
+7 days for that one publish. ``minor`` is stored on the article (``publish.minor``): a
+publish-now that leaves it out keeps the approval's choice (a scheduled correction published now,
+a retry after a failed publish).
 
 Errors go through ``articles.article_problems()`` (store, transition and article errors, 412
-with ``current``) plus the publish codes raised in :mod:`blogwriter.publish.approval`.
+with ``current``) plus the publish codes raised in :mod:`blogwriter.publish.approval` and
+:mod:`blogwriter.publish.metadata`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import asyncio
+from collections.abc import Awaitable, Callable
 
 from fastapi import APIRouter, Response
 
@@ -28,14 +36,31 @@ from blogwriter.publish.approval import (
     start_staging,
     start_unpublish,
 )
-from blogwriter.publish.models import ApprovalOut, ApproveIn, PublishNowIn, PublishStatusOut
+from blogwriter.publish.metadata import refresh_published_meta
+from blogwriter.publish.models import (
+    ApprovalOut,
+    ApproveIn,
+    PublishedMetaIn,
+    PublishedMetaOut,
+    PublishNowIn,
+    PublishStatusOut,
+)
+from blogwriter.publish.portfolio import PortfolioClient
 from blogwriter.publish.settings import PublishSettings, publish_settings
+from blogwriter.publish.site import LocalSiteClient
 
 __all__ = ["get_router"]
 
 
-def get_router(*, settings: Callable[[], PublishSettings] = publish_settings) -> APIRouter:
-    """The publish routes. ``settings`` is for tests (default: the environment)."""
+def get_router(
+    *,
+    settings: Callable[[], PublishSettings] = publish_settings,
+    site: Callable[[PublishSettings], LocalSiteClient] = LocalSiteClient.from_settings,
+    portfolio: Callable[[PublishSettings], PortfolioClient] = PortfolioClient.from_settings,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> APIRouter:
+    """The publish routes. ``settings``, ``site``, ``portfolio`` and ``sleep`` are for tests
+    (default: the environment, the real clients and real time)."""
     router = APIRouter(prefix="/api/articles", tags=["publish"])
 
     @router.post("/{article_id}/approve")
@@ -64,6 +89,8 @@ def get_router(*, settings: Callable[[], PublishSettings] = publish_settings) ->
         request = ApproveIn(
             correction_note=body.correction_note if body is not None else None,
             slug=body.slug if body is not None else None,
+            minor=body.minor if body is not None else None,
+            override_rate_limit=body.override_rate_limit if body is not None else False,
         )
         with article_problems():
             result = await approve(
@@ -90,5 +117,28 @@ def get_router(*, settings: Callable[[], PublishSettings] = publish_settings) ->
     async def get_publish_status(article_id: str, services: ServicesDep) -> PublishStatusOut:
         with article_problems():
             return await publish_status(services, article_id)
+
+    @router.patch("/{article_id}/published-meta")
+    async def patch_published_meta(
+        article_id: str,
+        body: PublishedMetaIn,
+        services: ServicesDep,
+        if_match: IfMatch,
+        response: Response,
+    ) -> PublishedMetaOut:
+        with article_problems():
+            result = await refresh_published_meta(
+                services,
+                article_id,
+                if_match=if_match,
+                request=body,
+                settings=settings(),
+                site=site,
+                portfolio=portfolio,
+                sleep=sleep,
+            )
+        if result.article.etag is not None:
+            response.headers["ETag"] = result.article.etag
+        return result
 
     return router

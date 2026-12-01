@@ -107,6 +107,7 @@ async def test_approve_schedules_and_the_job_publishes_after_verification(
         "version": 1,
         "publishAt": "2026-11-30T14:00:00.000000Z",
         "auto": False,
+        "overrideRateLimit": False,
     }
 
     services.clock.set(MONDAY)

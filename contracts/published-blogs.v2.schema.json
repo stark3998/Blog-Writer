@@ -62,6 +62,7 @@
       "$ref": "#/$defs/utcTimestamp",
       "description": "Last write instant (content change, correction, redirect or unpublish). Never earlier than publishedAt."
     },
+    "contentModifiedAt": { "$ref": "#/$defs/utcTimestamp", "description": "When the content last changed substantively: publishedAt until then. Minor edits (added credits or links, typo fixes) leave it unchanged. Never earlier than publishedAt." },
     "date": {
       "$ref": "#/$defs/fullDate",
       "description": "v1 compatibility only: the UTC calendar date of publishedAt. Readers use publishedAt."

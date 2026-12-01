@@ -150,8 +150,9 @@ def meta_findings(meta: ArticleMeta) -> list[Finding]:
 
 
 def content_sha256(meta: ArticleMeta, markdown: str) -> str:
-    """``Article.compute_sha256`` for a meta and body that are not on an article yet."""
-    return article_sha256(meta.model_dump(mode="json", by_alias=True), markdown)
+    """``Article.compute_sha256`` for a meta and body that are not on an article yet (the search
+    metadata is not content: ``ArticleMeta.content_dump``)."""
+    return article_sha256(meta.content_dump(), markdown)
 
 
 async def clearance_required(

@@ -16,7 +16,7 @@ import pytest
 
 from blogwriter.articles import transition
 from blogwriter.core.testing import asgi_client
-from blogwriter.db import Doc, MemoryStore, Store, StoreUnavailable
+from blogwriter.db import Doc, MemoryStore, PreconditionFailed, Store, StoreUnavailable
 from blogwriter.domain.articles import Article
 from blogwriter.domain.docstore import read_doc
 from blogwriter.domain.jobtypes import (
@@ -34,6 +34,7 @@ from blogwriter.publish import published as published_module
 from blogwriter.publish.contract import ContractError, validate_published_doc
 from blogwriter.publish.document import contract_time
 from blogwriter.publish.jobs import PUBLISH_STEPS, STAGING_STEPS, UNPUBLISH_STEPS, register_jobs
+from blogwriter.publish.published import ContractViolation, update_published
 from blogwriter.publish.testing import (
     TEST_TOKEN,
     PublishHarness,
@@ -178,6 +179,60 @@ async def test_a_missing_contract_fails_closed(monkeypatch: pytest.MonkeyPatch) 
     assert job.error is not None
     assert job.error.code == "contract_unavailable"
     assert await harness.services.store.find("published-blogs") == []
+
+
+async def test_an_in_place_update_is_a_validated_compare_and_swap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = make_harness()
+    services = harness.services
+    store = services.store
+    article = await seed_article(services)
+    approved = await post(harness, article.id, "approve", {})
+    services.clock.set(MONDAY)
+    assert (await harness.run_job(approved["jobId"])).status == "succeeded"
+    slug = "scope-every-tool-call"
+    live = await store.read("published-blogs", slug)
+
+    def keep(body: dict[str, Any]) -> dict[str, Any] | None:
+        return None
+
+    unchanged = await update_published(store, "published-blogs", slug, keep, now=MONDAY)
+    assert unchanged.etag == live.etag
+
+    def break_it(body: dict[str, Any]) -> dict[str, Any]:
+        return {**body, "title": "<b>Bold</b>"}
+
+    with pytest.raises(ContractViolation):
+        await update_published(store, "published-blogs", slug, break_it, now=MONDAY)
+    assert (await store.read("published-blogs", slug)).etag == live.etag
+
+    real_read = store.read
+    races: list[int] = [1]
+
+    async def read_then_race(container: str, doc_id: str, **kwargs: Any) -> Doc:
+        found = await real_read(container, doc_id, **kwargs)
+        if container == "published-blogs" and races:
+            races.pop()
+            # Another writer replaces the document between our read and our replace.
+            await store.replace("published-blogs", found.body, if_match=found.etag)
+        return found
+
+    rounds: list[str] = []
+
+    def described(body: dict[str, Any]) -> dict[str, Any]:
+        rounds.append(str(body.get("updatedAt")))
+        return {**body, "seo": {"metaDescription": "Per-call scopes, explained."}}
+
+    monkeypatch.setattr(store, "read", read_then_race)
+    written = await update_published(store, "published-blogs", slug, described, now=MONDAY)
+    assert len(rounds) == 2  # the 412 was retried with a fresh read
+    assert written.body["seo"] == {"metaDescription": "Per-call scopes, explained."}
+    assert validate_published_doc(written.body, now=MONDAY) == []
+
+    races.extend([1, 1])
+    with pytest.raises(PreconditionFailed):
+        await update_published(store, "published-blogs", slug, described, now=MONDAY, attempts=2)
 
 
 def test_the_job_types_and_steps_are_the_contracts_and_never_scheduled() -> None:

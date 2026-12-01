@@ -11,45 +11,65 @@ step            what it does
                 ``lastError``, ``needs_attention`` alert, push) when the job starts more than
                 ``PUBLISH_MAX_LATENESS`` after ``publishAt`` (``publish_late``), when the gates,
                 clearance, metadata or brand no longer allow it, when the **current** blocklist
-                hits what would ship (``blocklist_hit``), when the slug belongs to another
-                document (``slug_taken``), and on the auto path unless autonomy is not paused, the
-                autonomy decision allows it, the draft is not review-only and the veto notice was
-                sent **for this approval** (at or after the article became approved) at least
-                ``minVetoLeadHours`` ahead with a push **delivery receipt** and not vetoed.
+                hits what would ship (``blocklist_hit``), when the search title or description
+                touch a forbidden topic no override of gate 3 acknowledged (``forbidden_topic``:
+                not content, so an edit after the gates ran leaves the report valid), when the
+                slug belongs to another document (``slug_taken``), and on the auto path unless
+                autonomy is not paused, the autonomy decision allows it, the draft is not
+                review-only and the veto notice was sent **for this approval** (at or after the
+                article became approved) at least ``minVetoLeadHours`` ahead with a push
+                **delivery receipt** and not vetoed.
                 Without the portfolio settings it stops in a **waiting state** (alert and push,
                 ``waiting_input`` key ``portfolio``; publish-now replaces it once configured).
-                Then approved -> publishing (``lastOperation: publish``).
+                A **first publish** then reserves its place in the ledger of first publishes
+                (``settings/first-publishes``, one If-Match write: :mod:`blogwriter.publish.rate`)
+                or holds: when it overlaps a live article, or another first publish under way,
+                that no override of gate 4 covers (``overlap_live_article``: articles may have
+                gone live since the gates ran; :mod:`blogwriter.publish.overlap`), and when
+                ``maxNewArticlesPerWeek`` articles went live for the first time in the last 7
+                days or reserved to (``publish_rate_limited``) unless the owner's publish says
+                ``overrideRateLimit`` (never on the auto path), and when the ledger cannot be
+                read (``ledger_unreadable``: delete it to repair). Then approved -> publishing
+                (``lastOperation: publish``). A check that stops without moving the article on
+                (any hold, ``superseded``, a failed move) releases the run's reservation.
 ``render``      ``compose_document``, ``render_article``; diagrams (``render_mermaid_svg``), the
                 1200x630 OG PNG, the hero (the owner's ``hero_image`` media, else the OG PNG) and
                 the article's own images to Blob ``published/<slug>/`` with content-hashed names;
                 builds and validates the document once (fail early)
 ``upsert``      the second render pass, the document validated again, then written to
                 ``published-blogs`` (create when the slug is new to the article: a ``Conflict``
-                is ``slug_taken``); slug ownership, ``live`` and pending correction notes (dated
-                today) recorded on the article; redirect stubs for every previous slug
+                is ``slug_taken``); slug ownership, ``live``, the content-modified date
+                (``publish.state.content_modified_at``: moved only by a changed content that is
+                not a minor republish) and pending correction notes (dated today) recorded on
+                the article; redirect stubs for every previous slug
 ``dispatch``    record ``correlation`` first, dispatch the portfolio workflow, record
                 ``dispatched``, find the run by its name, record ``run``
 ``wait_build``  poll the run until it concludes (``build_failed``, ``build_timeout``)
 ``verify``      egress GET ``<site>/blog/<slug>`` until the page carries the version marker of
                 the upserted ``updatedAt`` (``has_published_marker``): a 200 with the old page is
                 not enough (``verify_timeout``). Then, with ``BW_PUBLISH_INDEXNOW_KEY``, tell
-                IndexNow about the article, ``/blog``, ``/sitemap.xml`` and its hubs (best
-                effort, :mod:`blogwriter.publish.indexnow`; outcome ``indexnow``)
+                IndexNow about the article, the home page, ``/blog``, ``/sitemap.xml``, its hubs
+                and the previous slugs that now redirect (best effort,
+                :mod:`blogwriter.publish.indexnow`; outcome ``indexnow``)
 ``finalize``    publishing -> published with the ``publish`` fields, ``entity.changed``, push
 ==============  ==============================================================================
 
 ``publish.unpublish`` (``ArticleJobInput``, random id): ``upsert`` (tombstone ``status:
 unpublished``, ``live`` false), ``dispatch``, ``wait_build``, ``verify`` (the page is gone: 404
-or 410; then the IndexNow ping of the article URL), ``finalize`` (unpublished).
+or 410; then the IndexNow ping of the article URL, its previous slugs, the home page,
+``/blog``, ``/sitemap.xml`` and its hubs), ``finalize`` (unpublished).
 ``publish.staging`` (``ArticleJobInput``): ``render``, ``upsert``
 (``published-blogs-staging``; the same ``slug_taken`` check), ``dispatch`` (the preview
 workflow; ``correlation`` only).
 
 **Any failure** after ``check`` (a ``JobFailed``, or an error on the last attempt) moves the
 article publishing/unpublishing -> publish_failed with ``lastError``, emits
-``emit_alert("publish_failed", articleId)`` and pushes. The owner retries with publish-now or
-unpublish (a fresh run), or retries the job from System: a run resumes at its failed step, moves
-the article back, re-dispatches a build whose run failed and restarts a timed-out wait.
+``emit_alert("publish_failed", articleId)``, pushes and releases the run's first-publish
+reservation unless the run already wrote the page (the article went live: it keeps counting).
+The owner retries with publish-now or unpublish (a fresh run), or retries the job
+from System: a run resumes at its failed step, reserves a first publish again (or stays
+publish_failed with the hold code), moves the article back, re-dispatches a build whose run
+failed and restarts a timed-out wait.
 
 Steps are re-entrant: remote ids are recorded before awaiting the remote work and re-attached
 on resume (a crash between the dispatch and the run lookup never dispatches twice); job inputs
@@ -138,7 +158,8 @@ from blogwriter.publish.document import (
     tombstone,
 )
 from blogwriter.publish.indexnow import ping as ping_indexnow
-from blogwriter.publish.indexnow import publish_urls
+from blogwriter.publish.indexnow import publish_urls, unpublish_urls
+from blogwriter.publish.overlap import first_publish
 from blogwriter.publish.portfolio import PortfolioClient, PortfolioError, correlation_id
 from blogwriter.publish.published import (
     PUBLISHED_CONTAINER,
@@ -149,11 +170,29 @@ from blogwriter.publish.published import (
     validate_document,
     write_published,
 )
+from blogwriter.publish.rate import (
+    LedgerUnreadable,
+    release_first_publish,
+    reserve_first_publish,
+)
 from blogwriter.publish.renderer import RenderedArticle, render_article
-from blogwriter.publish.screen import article_texts, cleared_title, document_texts
+from blogwriter.publish.screen import (
+    FORBIDDEN_TOPIC_PROBLEM,
+    acknowledged_topics,
+    article_texts,
+    cleared_title,
+    document_texts,
+    search_texts,
+    search_topic_findings,
+)
 from blogwriter.publish.settings import ARTICLE_PATH, PublishSettings, publish_settings
 from blogwriter.publish.site import LocalSiteClient
-from blogwriter.publish.state import dated_corrections, push_notice, studio_path
+from blogwriter.publish.state import (
+    content_modified_at,
+    dated_corrections,
+    push_notice,
+    studio_path,
+)
 
 __all__ = [
     "FIND_RUN_GRACE",
@@ -198,6 +237,11 @@ _HOLD_DETAIL: Final[dict[str, str]] = {
         "again to see where."
     ),
     "blocklist_not_configured": "Save the blocklist once in Settings > Policy first.",
+    "forbidden_topic": (
+        "The search title or description touches a topic your employer policy forbids (it "
+        "changed after the gates ran). Change it, or run the gates and override "
+        "Confidentiality with a reason."
+    ),
     "brand_incomplete": "Set the author name in the brand kit first.",
     "slug_taken": "Another published page already uses this slug.",
     "autonomy_paused": "Autonomy is paused.",
@@ -207,6 +251,19 @@ _HOLD_DETAIL: Final[dict[str, str]] = {
     "veto_notice_missing": "No veto notice was sent for this auto-publish.",
     "veto_not_delivered": "The veto notice has no delivery receipt.",
     "veto_notice_late": "The veto notice went out too late.",
+    "overlap_live_article": (
+        "It overlaps a live article, or one being published, that the gate report does not "
+        "cover. Run the gates again to see which (one being published shows once it is live); "
+        "override the originality gate with a reason to publish it anyway."
+    ),
+    "publish_rate_limited": (
+        "The limit of new articles per 7 days is reached (Settings > Slots). Publish it later, "
+        "or publish it now with the limit overridden."
+    ),
+    "ledger_unreadable": (
+        "The record of first publishes (settings/first-publishes) cannot be read, so no new "
+        "article can go out. Delete that document to repair it, then approve again."
+    ),
     "portfolio_not_configured": "Publishing to the portfolio is not configured.",
 }
 
@@ -299,6 +356,12 @@ def _publish_input(ctx: StepContext) -> PublishInput:
         raise JobFailed("invalid_input") from None
 
 
+def _minor(ctx: StepContext) -> bool:
+    """Whether the owner marked this publish minor (an auto-publish never is)."""
+    inp = _publish_input(ctx)
+    return inp.minor and not inp.auto
+
+
 def _output(ctx: StepContext, step: str) -> dict[str, JsonValue]:
     value = ctx.outputs.get(step)
     if not isinstance(value, dict):
@@ -309,6 +372,12 @@ def _output(ctx: StepContext, step: str) -> dict[str, JsonValue]:
 def _checkpoint(ctx: StepContext) -> dict[str, JsonValue]:
     value = ctx.output
     return dict(value) if isinstance(value, dict) else {}
+
+
+def _page_written(ctx: StepContext) -> bool:
+    """Whether this run's ``upsert`` step wrote the published page: it finished, or it
+    checkpointed ``created`` the moment the page existed (``publishedAt`` is recorded after)."""
+    return "upsert" in ctx.outputs or _checkpoint(ctx).get("created") is not None
 
 
 def _text(value: JsonValue, name: str) -> str:
@@ -462,6 +531,8 @@ class _PublishJobs:
             except JobFailed as exc:
                 if exc.code != "superseded":
                     await self._fail(ctx, operation, exc.code)
+                elif operation == "publish":
+                    await self._release(ctx)
                 raise
             except (ClaimLost, JobDeferred):
                 raise
@@ -489,9 +560,30 @@ class _PublishJobs:
             return False
         return ctx.attempt >= job.max_attempts
 
+    async def _release(self, ctx: StepContext) -> None:
+        """Release the first-publish reservation this run made, if it made one (best effort:
+        one never released expires with the window, :mod:`blogwriter.publish.rate`)."""
+        try:
+            article_id = _article_id(ctx)
+            services = step_services()
+            released = await release_first_publish(
+                services.store, article_id, job_id=ctx.job_id, now=services.clock.now()
+            )
+        except (JobFailed, JobDeferred, StoreError):
+            _logger.warning("publish_reservation_not_released", extra={"job_id": ctx.job_id})
+            return
+        if released:
+            _logger.info(
+                "publish_reservation_released",
+                extra={"article_id": article_id, "job_id": ctx.job_id},
+            )
+
     async def _fail(self, ctx: StepContext, operation: Operation, code: str) -> None:
         """publishing/unpublishing -> publish_failed (if the article is still this job's),
-        then the ``publish_failed`` alert and a push. Never hides the original failure."""
+        then the ``publish_failed`` alert, a push and the release of this run's first-publish
+        reservation, unless the run wrote the page (:func:`_page_written`: the article went
+        live, and its ``publishedAt`` may not be recorded yet). Never hides the original
+        failure."""
         try:
             article_id: str | None = _article_id(ctx)
         except JobFailed:
@@ -499,6 +591,8 @@ class _PublishJobs:
         if article_id is None:
             emit_alert("publish_failed", None)
             return
+        if operation == "publish" and not _page_written(ctx):
+            await self._release(ctx)
         try:
             env = self._env()
             article = (await _read_article(env.store, article_id)).doc
@@ -594,7 +688,8 @@ class _PublishJobs:
         return stored
 
     async def _owned(self, ctx: StepContext, env: _Env, operation: Operation) -> Stored[Article]:
-        """The article while this job owns it; a run retried from publish_failed takes it back."""
+        """The article while this job owns it; a run retried from publish_failed takes it back
+        (a first publish reserves its place again first: its failure released it)."""
         stored = await _read_article(env.store, _article_id(ctx))
         article = stored.doc
         active = S.PUBLISHING if operation == "publish" else S.UNPUBLISHING
@@ -606,9 +701,38 @@ class _PublishJobs:
             and article.publish.last_operation == operation
             and ours
         )
-        if retried:
-            return await self._to_operation(ctx, env, article.id, operation)
-        raise JobFailed("superseded", "A newer publish took over.")
+        if not retried:
+            raise JobFailed("superseded", "A newer publish took over.")
+        if operation == "publish" and first_publish(article):
+            code = await self._reserve(ctx, env, article, _publish_input(ctx))
+            if code is not None:
+                await self._failed_again(ctx, env, article.id, code)
+                raise JobFailed(code, _HOLD_DETAIL.get(code))
+        return await self._to_operation(ctx, env, article.id, operation)
+
+    async def _failed_again(self, ctx: StepContext, env: _Env, article_id: str, code: str) -> None:
+        """A retried run that may not go on: record ``code`` on the publish_failed article (both
+        ``lastError`` fields, as a failure records them)."""
+        stamp = to_iso(self._now(env))
+
+        def mutate(doc: Article) -> Article:
+            if doc.status is not S.PUBLISH_FAILED or doc.publish.job_id != ctx.job_id:
+                raise _Superseded()
+            publish = doc.publish.model_copy(update={"last_error": code})
+            return doc.model_copy(
+                update={
+                    "publish": publish,
+                    "last_error": code,
+                    "updated_at": stamp,
+                    "updated_by": "system",
+                }
+            )
+
+        try:
+            await update_doc(env.store, Article, article_id, mutate)
+        except _Superseded:
+            raise JobFailed("superseded", "A newer publish took over.") from None
+        await self._changed(ctx, article_id)
 
     async def _update_publish(
         self, ctx: StepContext, env: _Env, article_id: str, operation: Operation, **changes: object
@@ -638,6 +762,23 @@ class _PublishJobs:
     # ---------------------------------------------------------------------- publish.article
 
     async def check(self, ctx: StepContext) -> JsonValue:
+        """The ``check`` step (module docs). A run that stops here without moving the article
+        on (a hold, ``superseded``, the portfolio hold, a failed move, an error on its last
+        attempt) releases the first-publish reservation it holds: one an earlier attempt made
+        before it died stays for the next attempt, and the next attempt may stop earlier."""
+        try:
+            return await self._check(ctx)
+        except JobFailed:
+            await self._release(ctx)
+            raise
+        except (ClaimLost, JobDeferred):
+            raise  # the step runs again (here or on another replica): the reservation holds
+        except Exception:
+            if await self._last_attempt(ctx):
+                await self._release(ctx)
+            raise
+
+    async def _check(self, ctx: StepContext) -> JsonValue:
         env = self._env()
         inp = _publish_input(ctx)
         stored = await _read_article(env.store, inp.article_id)
@@ -668,6 +809,11 @@ class _PublishJobs:
                 raise JobFailed(
                     "portfolio_not_configured", _HOLD_DETAIL["portfolio_not_configured"]
                 )
+        if first_publish(article):
+            code = await self._reserve(ctx, env, article, inp)
+            if code is not None:
+                await self._hold(ctx, env, article, code)
+                raise JobFailed(code, _HOLD_DETAIL.get(code))
         moved = await self._to_operation(
             ctx, env, article.id, "publish", version=inp.version, stale=stale
         )
@@ -695,7 +841,8 @@ class _PublishJobs:
             return "gates_blocking"
         if not article.clearance.valid_for(sha):
             return "clearance_required"
-        disclaimer = await self._disclaimer(env)
+        policy, _ = await read_singleton(env.store, EmployerPolicy, now=stamp)
+        disclaimer = policy.disclaimer_long
         corrections = dated_corrections(article, env.now)
         blocked = await self._screen(
             env,
@@ -703,6 +850,9 @@ class _PublishJobs:
         )
         if blocked is not None:
             return blocked
+        search = search_texts(meta.seo_title, meta.seo_description)
+        if search_topic_findings(search, policy, acknowledged=acknowledged_topics(report)):
+            return FORBIDDEN_TOPIC_PROBLEM
         brand, _ = await read_singleton(env.store, BrandKit, now=stamp)
         if not brand.complete:
             return "brand_incomplete"
@@ -717,6 +867,39 @@ class _PublishJobs:
         if existing is not None and not article.owns_slug(slug):
             return "slug_taken"
         return None
+
+    async def _reserve(
+        self, ctx: StepContext, env: _Env, article: Article, inp: PublishInput
+    ) -> str | None:
+        """A first publish reserves its place in the ledger of first publishes, or the code it
+        holds on (:func:`~blogwriter.publish.rate.reserve_first_publish`: no overlap with a live
+        article or another first publish under way beyond what the owner overrode gate 4 for,
+        and under the limit of new articles per 7 days unless the owner lifted it for this
+        publish, never on the auto path). A ledger that cannot be read holds
+        ``ledger_unreadable``: nothing can be decided until the owner repairs it."""
+        auto = inp.auto or article.publish.auto
+        now = self._now(env)
+        cadence, _ = await read_singleton(env.store, CadenceSettings, now=to_iso(now))
+        try:
+            reservation = await reserve_first_publish(
+                env.store,
+                article,
+                job_id=ctx.job_id,
+                now=now,
+                limit=cadence.max_new_articles_per_week,
+                override=inp.override_rate_limit and not auto and inp.origin == "owner",
+            )
+        except LedgerUnreadable:
+            _logger.error(
+                "publish_ledger_unreadable", extra={"article_id": article.id, "job_id": ctx.job_id}
+            )
+            return "ledger_unreadable"
+        if reservation.overridden:  # recorded on the reservation too (rateLimitOverridden)
+            _logger.info(
+                "publish_rate_limit_overridden",
+                extra={"article_id": article.id, "job_id": ctx.job_id},
+            )
+        return reservation.hold
 
     async def _auto_reason(self, env: _Env, article: Article, inp: PublishInput) -> str | None:
         """The auto path: not paused, allowed, not review-only, veto notice delivered in time."""
@@ -855,8 +1038,10 @@ class _PublishJobs:
         prepared: PreparedAssets,
         *,
         corrections: Sequence[Correction],
+        modified_at: str,
     ) -> dict[str, object]:
-        """The validated published document (second render pass)."""
+        """The validated published document (second render pass); ``modified_at`` is its
+        content-modified date (:func:`~blogwriter.publish.state.content_modified_at`)."""
         site = env.settings.site_origin
         if site is None:
             raise JobFailed("portfolio_not_configured", _HOLD_DETAIL["portfolio_not_configured"])
@@ -881,6 +1066,7 @@ class _PublishJobs:
             markdown=document,
             corrections=corrections,
             disclaimer=await self._disclaimer(env),
+            content_modified_at=modified_at,
         )
         try:
             await validate_document(doc, now=env.now)
@@ -899,7 +1085,13 @@ class _PublishJobs:
         env = self._env()
         article = (await self._owned(ctx, env, "publish")).doc
         prepared = await self._prepare(env, article)
-        await self._build(env, article, prepared, corrections=dated_corrections(article, env.now))
+        await self._build(
+            env,
+            article,
+            prepared,
+            corrections=dated_corrections(article, env.now),
+            modified_at=content_modified_at(article, env.now, minor=_minor(ctx)),
+        )
         _logger.info(
             "publish_assets_ready",
             extra={"article_id": article.id, "job_id": ctx.job_id, "assets": len(prepared.assets)},
@@ -926,7 +1118,10 @@ class _PublishJobs:
         prepared = self._prepared(ctx, article)
         slug = prepared.slug
         corrections = dated_corrections(article, env.now)
-        doc = await self._build(env, article, prepared, corrections=corrections)
+        modified_at = content_modified_at(article, env.now, minor=_minor(ctx))
+        doc = await self._build(
+            env, article, prepared, corrections=corrections, modified_at=modified_at
+        )
         previous = _previous_slugs(article, slug)
         if len(previous) > MAX_PREVIOUS_SLUGS:
             raise JobFailed("too_many_redirects", "This article was renamed too often.")
@@ -940,6 +1135,7 @@ class _PublishJobs:
             previous_slugs=previous,
             live=True,
             published_at=article.publish.published_at or to_iso(env.now),
+            content_modified_at=modified_at,
             assets=list(prepared.assets),
             corrections=corrections,
         )
@@ -1256,7 +1452,13 @@ class _PublishJobs:
 
         await self._poll_page(ctx, env, url, slug, live)
         verified_at = to_iso(self._now(env))
-        urls = publish_urls(env.settings, slug, article.meta)
+        previous = upserted.get("previousSlugs")
+        old_slugs = (
+            [item for item in previous if isinstance(item, str)]
+            if isinstance(previous, list)
+            else []
+        )
+        urls = publish_urls(env.settings, slug, article.meta, previous_slugs=old_slugs)
         indexnow = await self._indexnow(ctx, env, urls, "publish")
         return {"url": url, "verifiedAt": verified_at, "indexnow": indexnow}
 
@@ -1300,6 +1502,7 @@ class _PublishJobs:
                     "last_published_version": doc.version,
                     "last_published_sha256": doc.compute_sha256(),
                     "published_at": doc.publish.published_at or stamp,
+                    "minor": None,
                     "last_error": None,
                 }
             )
@@ -1340,7 +1543,7 @@ class _PublishJobs:
 
     async def unpublish_verify(self, ctx: StepContext) -> JsonValue:
         env = self._env()
-        await self._owned(ctx, env, "unpublish")
+        article = (await self._owned(ctx, env, "unpublish")).doc
         slug = _text(_output(ctx, "upsert").get("slug"), "slug")
         url = _article_url(env.settings, slug)
 
@@ -1349,7 +1552,10 @@ class _PublishJobs:
 
         await self._poll_page(ctx, env, url, slug, gone)
         verified_at = to_iso(self._now(env))
-        indexnow = await self._indexnow(ctx, env, [url], "unpublish")
+        urls = unpublish_urls(
+            env.settings, slug, article.meta, previous_slugs=article.publish.previous_slugs
+        )
+        indexnow = await self._indexnow(ctx, env, urls, "unpublish")
         return {"url": url, "verifiedAt": verified_at, "indexnow": indexnow}
 
     async def unpublish_finalize(self, ctx: StepContext) -> JsonValue:
@@ -1400,7 +1606,13 @@ class _PublishJobs:
         env = self._env()
         article = await self._staging_article(env, ctx)
         prepared = await self._prepare(env, article)
-        await self._build(env, article, prepared, corrections=dated_corrections(article, env.now))
+        await self._build(
+            env,
+            article,
+            prepared,
+            corrections=dated_corrections(article, env.now),
+            modified_at=content_modified_at(article, env.now, minor=False),
+        )
         return prepared.to_json()
 
     async def staging_upsert(self, ctx: StepContext) -> JsonValue:
@@ -1412,7 +1624,10 @@ class _PublishJobs:
         if existing is not None and not article.owns_slug(slug):
             raise JobFailed("slug_taken", _HOLD_DETAIL["slug_taken"])
         corrections = dated_corrections(article, env.now)
-        doc = await self._build(env, article, prepared, corrections=corrections)
+        modified_at = content_modified_at(article, env.now, minor=False)
+        doc = await self._build(
+            env, article, prepared, corrections=corrections, modified_at=modified_at
+        )
         await self._write(env, STAGING_CONTAINER, doc, "upsert")
         return {"slug": slug, "updatedAt": _updated_at(doc)}
 

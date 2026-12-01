@@ -1,8 +1,9 @@
-"""Gate 7: the outbound allowlist, tracking parameters, raw HTML, clearance per version."""
+"""Gate 7: the outbound allowlist, links to the site's live articles, tracking parameters, raw
+HTML, clearance per version."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 
 import pytest
 
@@ -25,7 +26,13 @@ PILLARS = PillarSettings.default(SAMPLE_NOW)
 SITE = "owner-site.example"
 
 
-def check(body: str, *, site_host: str | None = SITE, allowlisted: bool = True) -> list[Finding]:
+def check(
+    body: str,
+    *,
+    site_host: str | None = SITE,
+    allowlisted: bool = True,
+    live_slugs: Collection[str] | None = None,
+) -> list[Finding]:
     brief = sample_brief(
         citations=[
             Citation(
@@ -39,7 +46,9 @@ def check(body: str, *, site_host: str | None = SITE, allowlisted: bool = True) 
         quotes=[],
     )
     text = prepare_text(SAMPLE_META, body)
-    return link_findings(text, pillars=PILLARS, brief=brief, site_host=site_host)
+    return link_findings(
+        text, pillars=PILLARS, brief=brief, site_host=site_host, live_slugs=live_slugs
+    )
 
 
 def codes(findings: Sequence[Finding]) -> list[str]:
@@ -103,6 +112,35 @@ def test_without_a_site_origin_the_site_is_like_any_domain() -> None:
     assert codes(check("Write to [me](mailto:me@owner-site.example).", site_host=None)) == [
         "outbound-mailto"
     ]
+
+
+def test_links_to_the_sites_articles_must_name_a_live_one() -> None:
+    body = (
+        f"Read [how I scoped tokens](https://{SITE}/blog/scoped-tokens), [the same post]"
+        f"(/blog/scoped-tokens/), [the agents hub](https://{SITE}/topics/agents), [the Ignite "
+        f"hub](https://{SITE}/ignite-2026) and [every post](/blog).\n\n"
+        f"Not [a draft](https://{SITE}/blog/not-published) or [an old slug](/blog/old-slug).\n\n"
+        "![A diagram](/blog/not-an-article.png)\n"
+    )
+    findings = check(body, live_slugs={"scoped-tokens"})
+    assert codes(findings) == ["outbound-not-live", "outbound-not-live"]
+    assert [finding.ref for finding in findings] == [
+        f"https://{SITE}/blog/not-published",
+        "/blog/old-slug",
+    ]
+    for finding in findings:
+        assert (finding.severity, finding.overridable) == ("block", False)
+        assert finding.start is not None
+        assert body[finding.start : finding.end] == finding.ref
+    assert check(body) == []  # without the live articles, nothing judges them
+
+
+def test_without_a_site_origin_only_site_relative_article_links_are_judged() -> None:
+    absolute = f"My [earlier post](https://{SITE}/blog/agents)."
+    assert codes(check(absolute, site_host=None, live_slugs=set())) == ["outbound-domain"]
+    relative = "My [earlier post](/blog/agents)."
+    assert codes(check(relative, site_host=None, live_slugs=set())) == ["outbound-not-live"]
+    assert check(relative, site_host=None, live_slugs={"agents"}) == []
 
 
 def test_domains_cover_subdomains_only_on_label_boundaries() -> None:

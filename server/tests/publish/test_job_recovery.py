@@ -15,9 +15,11 @@ import pytest
 from blogwriter.articles import transition
 from blogwriter.core.testing import asgi_client
 from blogwriter.domain.articles import Article
-from blogwriter.domain.docstore import read_doc
+from blogwriter.domain.base import to_iso
+from blogwriter.domain.docstore import read_doc, read_singleton
 from blogwriter.domain.jobtypes import PUBLISH_UNPUBLISH, ArticleJobInput
 from blogwriter.domain.ports import services_installed
+from blogwriter.domain.publishing import FirstPublishLedger
 from blogwriter.domain.states import ArticleStatus
 from blogwriter.jobs import Job, JobRunner
 from blogwriter.jobs.testing import eventually, fast_settings
@@ -116,6 +118,28 @@ async def test_a_system_cancel_during_the_build_releases_the_article(
     rerun = await harness.run_job(again.json()["jobId"])
     assert rerun.status == "succeeded", rerun.error
     assert (await article_of(harness, article.id)).status is S.PUBLISHED
+
+
+async def test_a_cancel_after_the_page_was_written_keeps_the_first_publish_counted(
+    harness: PublishHarness,
+) -> None:
+    """The run wrote the page before it was cancelled: the article went live, so its place in
+    the ledger of first publishes stays (it counts toward the limit of new articles)."""
+    services = harness.services
+    article = await seed_article(services)
+    response = await post(harness, article.id, "approve")
+    job_id = response.json()["jobId"]
+    services.clock.set(MONDAY)
+    job = await cancel_during_build(harness, job_id)
+    assert job.status == "cancelled"
+    released = await after_cancel(services, job_id, wait_seconds=0)
+    assert released is not None
+    assert released.doc.status is S.PUBLISH_FAILED
+    assert released.doc.publish.published_at is not None
+    ledger, _ = await read_singleton(services.store, FirstPublishLedger, now=to_iso(MONDAY))
+    assert [(item.article_id, item.job_id) for item in ledger.reservations] == [
+        (article.id, job_id)
+    ]
 
 
 async def test_publish_now_releases_an_article_whose_job_ended(harness: PublishHarness) -> None:

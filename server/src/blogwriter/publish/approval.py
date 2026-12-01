@@ -78,9 +78,16 @@ from blogwriter.jobs.models import new_job_id
 from blogwriter.publish.document import plain_line
 from blogwriter.publish.models import ApproveIn, PublishJobView, PublishStatusOut, PublishStepView
 from blogwriter.publish.published import PUBLISHED_CONTAINER, read_published
+from blogwriter.publish.rate import release_first_publish
 from blogwriter.publish.recovery import STRANDABLE, publish_in_progress, release_stranded
 from blogwriter.publish.review import review_outcome
-from blogwriter.publish.screen import article_texts
+from blogwriter.publish.screen import (
+    acknowledged_topics,
+    article_texts,
+    forbidden_topic_problem,
+    search_texts,
+    search_topic_findings,
+)
 from blogwriter.publish.settings import PublishSettings
 from blogwriter.publish.state import shipped_corrections
 
@@ -219,6 +226,21 @@ async def _screen(
     check_texts(texts, blocklist)
 
 
+async def _screen_topics(store: Store, article: Article, *, now: datetime) -> None:
+    """The employer policy's forbidden topics in the search title and description, which an
+    edit after the gates ran keeps out of the report (422 ``forbidden_topic`` unless the owner's
+    override of gate 3 acknowledged the topic: :func:`~.screen.search_topic_findings`)."""
+    policy, _ = await read_singleton(store, EmployerPolicy, now=to_iso(now))
+    meta = article.meta
+    found = search_topic_findings(
+        search_texts(meta.seo_title, meta.seo_description),
+        policy,
+        acknowledged=acknowledged_topics(article.gates),
+    )
+    if found:
+        raise forbidden_topic_problem(found)
+
+
 def _publish_time(
     requested: datetime | None, *, mode: Mode, now: datetime, cadence: CadenceSettings
 ) -> datetime:
@@ -285,6 +307,21 @@ async def _cancel_quietly(jobs: JobQueue, job_ids: list[str], *, article_id: str
             # The run checks the article's job id in its first step and stops anyway.
             _logger.warning(
                 "publish_job_not_cancelled", extra={"article_id": article_id, "job_id": job_id}
+            )
+
+
+async def _release_quietly(
+    store: Store, article_id: str, job_ids: list[str], *, now: datetime
+) -> None:
+    """Drop the first-publish reservations the replaced runs made (best effort: a reservation
+    whose run the article no longer names is not in force anyway, :mod:`.rate`)."""
+    for job_id in dict.fromkeys(job_ids):
+        try:
+            await release_first_publish(store, article_id, job_id=job_id, now=now)
+        except StoreError:
+            _logger.warning(
+                "publish_reservation_not_released",
+                extra={"article_id": article_id, "job_id": job_id},
             )
 
 
@@ -369,7 +406,11 @@ async def approve(
 ) -> Approval:
     """Approve (in_review -> approved) or publish now (also from approved and publish_failed, and
     from publishing/unpublishing whose job ended: :mod:`.recovery`), then schedule the publish job
-    (contract W-B2, ``POST .../approve`` and ``.../publish-now``)."""
+    (contract W-B2, ``POST .../approve`` and ``.../publish-now``). The owner's minor choice is
+    stored on the article (``publish.minor``) and rides on the job input
+    (``PublishInput.minor``): a minor republish keeps ``contentModifiedAt``. A publish-now that
+    does not say (``minor`` left out) keeps the choice of the approval it replaces, from approved
+    or publish_failed (a scheduled correction published now, a retry)."""
     store, jobs = services.store, services.jobs
     now = services.clock.now()
     stamp = to_iso(now)
@@ -392,9 +433,14 @@ async def approve(
         corrections=shipped_corrections(before) if from_review else None,
         note=note,
     )
+    await _screen_topics(store, before, now=now)
     cadence, _ = await read_singleton(store, CadenceSettings, now=stamp)
     publish_at = _publish_time(request.publish_at, mode=mode, now=now, cadence=cadence)
     sha = before.compute_sha256()
+    # A publish-now that does not say keeps the choice of the owner's approval it replaces (an
+    # auto-publish approval is never minor).
+    inherited = not from_review and not before.publish.auto and before.publish.minor is True
+    minor = inherited if request.minor is None else request.minor
 
     outcome: CalibrationOutcome | None = None
     substantive: bool | None = None
@@ -415,6 +461,7 @@ async def approve(
             update={
                 "publish_at": to_iso(publish_at),
                 "auto": False,
+                "minor": True if minor else None,
                 "job_id": job_id,
                 "last_error": None,
             }
@@ -455,7 +502,9 @@ async def approve(
         version=before.version,
         publish_at=to_iso(publish_at),
         auto=False,
+        minor=minor,
         origin="owner",
+        override_rate_limit=request.override_rate_limit,
     ).to_json()
     try:
         await _enqueue(jobs, PUBLISH_ARTICLE, payload, job_id=job_id, run_after=publish_at)
@@ -464,11 +513,9 @@ async def approve(
         await _revert(store, before, now=now)
         raise _jobs_unavailable() from None
 
-    await _cancel_quietly(
-        jobs,
-        [*active, *([before.publish.job_id] if before.publish.job_id else [])],
-        article_id=before.id,
-    )
+    replaced = [*active, *([before.publish.job_id] if before.publish.job_id else [])]
+    await _cancel_quietly(jobs, replaced, article_id=before.id)
+    await _release_quietly(store, before.id, replaced, now=now)
     if from_review and outcome == "clean" and not counted:
         try:
             await _record_calibration(store, before.id, "clean", sha=sha, now=now)

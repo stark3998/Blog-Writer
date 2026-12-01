@@ -64,6 +64,7 @@ def document_for(
     *,
     now: datetime = T0,
     sources: dict[str, Citation] | None = None,
+    content_modified_at: datetime | str | None = None,
 ) -> dict[str, object]:
     document = compose_document(article.meta, article.markdown)
     rendered = render_published(document, prepared)
@@ -77,6 +78,7 @@ def document_for(
         hero=PublishedImage(hero.url, hero.width, hero.height, hero_alt(article, prepared)),
         sources=sources,
         markdown=document,
+        content_modified_at=content_modified_at,
     )
 
 
@@ -157,6 +159,63 @@ async def test_times_are_contract_formatted_and_never_in_the_future(
     assert later["updatedAt"] == "2026-11-26T12:00:00Z"
     assert later["date"] == "2026-11-23"
     assert validate_published_doc(later, now=T0) == []
+
+
+async def test_search_metadata_becomes_the_seo_block(services: FakeServices) -> None:
+    article = await seed_article(services)
+    prepared = await prepared_for(services, article)
+    assert "seo" not in document_for(article, prepared)  # none set: readers use title, excerpt
+    title = "Microsoft Entra Agent ID: scope agent tokens"
+    description = (
+        "Microsoft Entra Agent ID scopes each agent token to one tool call, so a prompt "
+        "injection never spends a whole tenant's access."
+    )
+    full = article.model_copy(
+        update={
+            "meta": article.meta.model_copy(
+                update={"seo_title": title, "seo_description": description}
+            )
+        }
+    )
+    doc = document_for(full, prepared)
+    assert doc["seo"] == {"metaTitle": title, "metaDescription": description}
+    assert doc["title"] == article.meta.title  # the H1 and the excerpt stay as they are
+    assert doc["excerpt"] == article.meta.excerpt
+    assert validate_published_doc(doc, now=T0) == []
+    title_only = article.model_copy(
+        update={"meta": article.meta.model_copy(update={"seo_title": title})}
+    )
+    assert document_for(title_only, prepared)["seo"] == {"metaTitle": title}
+
+
+async def test_content_modified_at_lies_between_publication_and_the_last_write(
+    services: FakeServices,
+) -> None:
+    article = await seed_article(services)
+    prepared = await prepared_for(services, article)
+    first = document_for(article, prepared)
+    assert first["contentModifiedAt"] == first["publishedAt"] == "2026-11-26T12:00:00Z"
+
+    published = to_iso(T0 - timedelta(days=3))
+    old = article.model_copy(update={"publish": PublishState(published_at=published)})
+    unknown = document_for(old, prepared)  # published before it was tracked
+    assert unknown["contentModifiedAt"] == "2026-11-23T12:00:00Z"
+    recorded = old.model_copy(
+        update={
+            "publish": PublishState(
+                published_at=published, content_modified_at=to_iso(T0 - timedelta(days=1))
+            )
+        }
+    )
+    assert document_for(recorded, prepared)["contentModifiedAt"] == "2026-11-25T12:00:00Z"
+    explicit = document_for(recorded, prepared, content_modified_at=T0 - timedelta(hours=2))
+    assert explicit["contentModifiedAt"] == "2026-11-26T10:00:00Z"
+    early = document_for(old, prepared, content_modified_at=T0 - timedelta(days=30))
+    assert early["contentModifiedAt"] == early["publishedAt"]
+    late = document_for(old, prepared, content_modified_at=T0 + timedelta(days=1))
+    assert late["contentModifiedAt"] == late["updatedAt"]
+    for doc in (first, unknown, explicit, early, late):
+        assert validate_published_doc(doc, now=T0) == []
 
 
 async def test_hero_defaults_to_the_og_png_with_the_title_as_alt(services: FakeServices) -> None:

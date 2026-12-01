@@ -155,10 +155,28 @@ class SectionOut(ApiModel):
 
 
 class OutlineOut(ApiModel):
-    """OUTLINE: the plan of the article the drafter follows."""
+    """OUTLINE: the plan of the article the drafter follows, and its search metadata.
+
+    ``seo_title`` and ``seo_description`` default to ``None`` so a plan checkpointed before they
+    existed still reads (the providers are asked for them all the same).
+    """
 
     title: str = Field(description="A specific title under 100 characters, no clickbait.")
     excerpt: str = Field(description="One or two plain sentences under 280 characters.")
+    seo_title: str | None = Field(
+        default=None,
+        description=(
+            "The search result title, at most 60 characters: Microsoft's official product or "
+            "feature name first, then the task searchers type. No clickbait, no brand suffix."
+        ),
+    )
+    seo_description: str | None = Field(
+        default=None,
+        description=(
+            "The search result snippet, 120 to 155 characters; its first clause names the "
+            "product and the outcome."
+        ),
+    )
     slug: str = Field(description="Lowercase kebab-case slug under 60 characters.")
     tags: list[str] = Field(description="3 to 6 lowercase kebab-case tags.")
     thesis: str = Field(

@@ -16,6 +16,7 @@ describe('cadence draft', () => {
     expect(body.reminders).toEqual({ replyMinutes: [15, 60, 180], snapshotHours: [48, 168] });
     expect(body.postsPerWeek).toEqual({ normal: 3, light: 2, away: 0, max: 5 });
     expect(body.vetoNotice).toEqual({ day: 'fri', time: '12:00' });
+    expect(body.maxNewArticlesPerWeek).toBe(2);
     expect(cadenceProblems(toCadenceDraft(item))).toEqual({});
   });
 
@@ -54,6 +55,8 @@ describe('cadence draft', () => {
     });
     expect(cadenceProblems(draft({ timezone: 'Mars/Olympus' }))).toHaveProperty('timezone');
     expect(cadenceProblems(draft({ stageLeadMinutes: '5' }))).toMatchObject({ stageLeadMinutes: 'Between 15 and 240.' });
+    expect(cadenceProblems(draft({ maxNewArticlesPerWeek: '0' }))).toMatchObject({ maxNewArticlesPerWeek: 'Between 1 and 7.' });
+    expect(cadenceProblems(draft({ maxNewArticlesPerWeek: '3' }))).toEqual({});
   });
 
   it('refuses two slots on one day while same-day posts are blocked, and the same slot twice', () => {

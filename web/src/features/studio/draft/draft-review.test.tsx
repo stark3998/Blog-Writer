@@ -57,15 +57,178 @@ describe('DraftTab: review actions', () => {
     const checklist = within(dialog).getByRole('list', { name: 'Before approving' });
     expect(within(checklist).getByText('Every gate passed or was overridden.')).toBeInTheDocument();
     expect(within(checklist).getByText('The article details are complete.')).toBeInTheDocument();
+    // Nothing held it, so there is no limit to lift.
+    expect(within(dialog).queryByRole('checkbox', { name: /past the limit/ })).not.toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Approve' }));
     await waitFor(() => {
-      expect(sent).toEqual({ ifMatch: '"etag-7"', body: {} });
+      expect(sent).toEqual({ ifMatch: '"etag-7"', body: { minor: false, overrideRateLimit: false } });
     });
     expect(await screen.findByText('Approved. It publishes at the time you chose.')).toBeInTheDocument();
     expect(await screen.findByText(/^Publishes /)).toBeInTheDocument();
     // The Approve button is gone, so focus lands on the article's status, not the page body.
     await waitFor(() => {
       expect(document.activeElement).toHaveTextContent('Status: Approved');
+    });
+  });
+
+  it('approves a correction of a live article with its note, as a minor fix when asked', async () => {
+    const draft = setup({
+      status: 'in_review',
+      publish: { live: true, auto: false, slug: 'agent-identity-in-practice', publishedAt: '2026-11-20T14:00:00.000000Z' },
+    });
+    let sent: unknown;
+    server.use(
+      http.post(apiUrl(`/api/articles/${ARTICLE_ID}/approve`), async ({ request }) => {
+        sent = await request.json();
+        const article = { ...draft.article, status: 'approved' as const };
+        return HttpResponse.json({ article: { item: article, etag: '"etag-approved"' }, jobId: 'publish-job-2' });
+      }),
+    );
+    const { user } = renderDraft(<DraftTab pieceId={ARTICLE_ID} />);
+    await loaded();
+    await user.click(screen.getByRole('button', { name: 'Approve…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Approve the correction' });
+    await user.type(within(dialog).getByLabelText(/Correction note/), 'Credited the Entra team.');
+    const minor = within(dialog).getByRole('checkbox', { name: 'Minor fix' });
+    expect(minor).toHaveAccessibleDescription(/keeps its “Updated” date/);
+    await user.click(minor);
+    await user.click(within(dialog).getByRole('button', { name: 'Approve' }));
+    await waitFor(() => {
+      expect(sent).toEqual({ correctionNote: 'Credited the Entra team.', minor: true, overrideRateLimit: false });
+    });
+  });
+
+  it('lifts the limit of new articles for one publish once the limit held it', async () => {
+    const draft = setup({ lastError: 'publish_rate_limited', publish: { live: false, auto: false, lastError: 'publish_rate_limited' } });
+    let sent: unknown;
+    server.use(
+      http.post(apiUrl(`/api/articles/${ARTICLE_ID}/approve`), async ({ request }) => {
+        sent = await request.json();
+        const article = { ...draft.article, status: 'approved' as const, lastError: null, publish: { live: false, auto: false } };
+        return HttpResponse.json({ article: { item: article, etag: '"etag-approved"' }, jobId: 'publish-job-1' });
+      }),
+    );
+    const { user } = renderDraft(<DraftTab pieceId={ARTICLE_ID} />);
+    await loaded();
+    await user.click(screen.getByRole('button', { name: 'Approve…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Approve for publishing' });
+    const lift = within(dialog).getByRole('checkbox', { name: 'Publish it past the limit of new articles' });
+    expect(lift).not.toBeChecked();
+    expect(within(dialog).getByText(/the limit of new articles in 7 days is reached/)).toBeInTheDocument();
+    await user.click(lift);
+    await user.click(within(dialog).getByRole('button', { name: 'Approve' }));
+    await waitFor(() => {
+      expect(sent).toEqual({ minor: false, overrideRateLimit: true });
+    });
+  });
+
+  it('offers the same choice beside Publish now', async () => {
+    setup({ lastError: 'publish_rate_limited', publish: { live: false, auto: false, lastError: 'publish_rate_limited' } });
+    let sent: unknown;
+    server.use(
+      http.post(apiUrl(`/api/articles/${ARTICLE_ID}/publish-now`), async ({ request }) => {
+        sent = await request.json();
+        return problemResponse(409, 'publish_in_progress');
+      }),
+    );
+    const { user } = renderDraft(<DraftTab pieceId={ARTICLE_ID} />);
+    await loaded();
+    await user.click(screen.getByRole('button', { name: 'More actions' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Publish now' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Publish it now?' });
+    await user.click(within(dialog).getByRole('button', { name: 'Publish now' }));
+    await waitFor(() => {
+      expect(sent).toEqual({ overrideRateLimit: false });
+    });
+    await user.click(within(dialog).getByRole('checkbox', { name: 'Publish it past the limit of new articles' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Publish now' }));
+    await waitFor(() => {
+      expect(sent).toEqual({ overrideRateLimit: true });
+    });
+  });
+
+  it('publishes a scheduled correction now with the minor choice made at approval', async () => {
+    setup({
+      status: 'approved',
+      publish: {
+        live: true,
+        auto: false,
+        minor: true,
+        slug: 'agent-identity-in-practice',
+        publishedAt: '2026-11-20T14:00:00.000000Z',
+        publishAt: '2026-12-04T14:00:00.000000Z',
+      },
+    });
+    let sent: unknown;
+    server.use(
+      http.post(apiUrl(`/api/articles/${ARTICLE_ID}/publish-now`), async ({ request }) => {
+        sent = await request.json();
+        return problemResponse(409, 'publish_in_progress');
+      }),
+    );
+    const { user } = renderDraft(<DraftTab pieceId={ARTICLE_ID} />);
+    await loaded();
+    await user.click(await screen.findByRole('button', { name: 'Publish now' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Publish the correction now?' });
+    await user.click(within(dialog).getByRole('button', { name: 'Publish now' }));
+    // No `minor`: the server keeps the owner's choice from the approval.
+    await waitFor(() => {
+      expect(sent).toEqual({ overrideRateLimit: false });
+    });
+  });
+
+  it('offers to lift the limit when a System retry of a failed publish was held by it', async () => {
+    // The retry records the hold in `publish.lastError`; the failure's code stays in `lastError`.
+    setup({
+      status: 'publish_failed',
+      lastError: 'render_mermaid_error',
+      publish: { live: false, auto: false, lastOperation: 'publish', lastError: 'publish_rate_limited' },
+    });
+    let sent: unknown;
+    server.use(
+      http.post(apiUrl(`/api/articles/${ARTICLE_ID}/publish-now`), async ({ request }) => {
+        sent = await request.json();
+        return problemResponse(409, 'publish_in_progress');
+      }),
+    );
+    const { user } = renderDraft(<DraftTab pieceId={ARTICLE_ID} />);
+    await loaded();
+    await user.click(await screen.findByRole('button', { name: 'Retry publishing' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Publish it now?' });
+    await user.click(within(dialog).getByRole('checkbox', { name: 'Publish it past the limit of new articles' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Retry publishing' }));
+    await waitFor(() => {
+      expect(sent).toEqual({ overrideRateLimit: true });
+    });
+  });
+
+  it('retries a failed publish with the minor choice made at approval', async () => {
+    setup({
+      status: 'publish_failed',
+      publish: {
+        live: true,
+        auto: false,
+        minor: true,
+        lastOperation: 'publish',
+        lastError: 'build_failed',
+        slug: 'agent-identity-in-practice',
+        publishedAt: '2026-11-20T14:00:00.000000Z',
+      },
+    });
+    let sent: unknown;
+    server.use(
+      http.post(apiUrl(`/api/articles/${ARTICLE_ID}/publish-now`), async ({ request }) => {
+        sent = await request.json();
+        return problemResponse(409, 'publish_in_progress');
+      }),
+    );
+    const { user } = renderDraft(<DraftTab pieceId={ARTICLE_ID} />);
+    await loaded();
+    await user.click(await screen.findByRole('button', { name: 'Retry publishing' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Publish the correction now?' });
+    await user.click(within(dialog).getByRole('button', { name: 'Retry publishing' }));
+    await waitFor(() => {
+      expect(sent).toEqual({ overrideRateLimit: false });
     });
   });
 
@@ -85,6 +248,37 @@ describe('DraftTab: review actions', () => {
     expect(within(alert).getByText('Couldn’t approve it.')).toBeInTheDocument();
     expect(within(alert).getByText('Blocking: Facts, Outbound links.')).toBeInTheDocument();
     expect(within(alert).getByText('req-draft-1')).toBeInTheDocument();
+  });
+
+  it('names the search field a refused approval points at', async () => {
+    setup();
+    server.use(
+      http.post(apiUrl(`/api/articles/${ARTICLE_ID}/approve`), () =>
+        problemResponse(422, 'confidential_text', {
+          findings: [{ field: 'meta.seoTitle', code: 'blocklisted-term', severity: 'block', message: 'Matches a blocklisted name.', ref: 't-1' }],
+        }),
+      ),
+    );
+    const { user } = renderDraft(<DraftTab pieceId={ARTICLE_ID} />);
+    await loaded();
+    await user.click(screen.getByRole('button', { name: 'Approve…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Approve for publishing' });
+    await user.click(within(dialog).getByRole('button', { name: 'Approve' }));
+    const alert = await within(dialog).findByRole('alert');
+    expect(within(alert).getByText('Check the Search title in the article details.')).toBeInTheDocument();
+    // Nothing in the editor is marked for it.
+    expect(within(alert).queryByText(/Rephrase the marked text/)).not.toBeInTheDocument();
+
+    server.use(
+      http.post(apiUrl(`/api/articles/${ARTICLE_ID}/approve`), () =>
+        problemResponse(422, 'forbidden_topic', {
+          detail: 'The search title or description touches a topic your employer policy forbids.',
+          findings: [{ field: 'meta.seoDescription', code: 'forbidden-topic', severity: 'block', message: 'Touches a topic (topic 1).', ref: 'topic-1' }],
+        }),
+      ),
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Approve' }));
+    expect(await within(dialog).findByText('Check the Search description in the article details.')).toBeInTheDocument();
   });
 
   it('does not offer approval while the gates report is for an older version', async () => {
@@ -416,6 +610,21 @@ describe('DraftTab: other state changes', () => {
     expect(await screen.findByText('The pipeline run was cancelled.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Back to review' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Restart the pipeline' })).toBeInTheDocument();
+  });
+
+  it('says why publishing held an approved article back to review', async () => {
+    setup({ lastError: 'overlap_live_article', publish: { live: false, auto: false, lastError: 'overlap_live_article' } });
+    renderDraft(<DraftTab pieceId={ARTICLE_ID} />);
+    expect(await screen.findByText('It needs you')).toBeInTheDocument();
+    expect(screen.getByText(/^Publishing was held: it overlaps a live article, or one being published/)).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Approve…' })).toBeInTheDocument();
+  });
+
+  it('says nothing was held for an article in review without a hold', async () => {
+    setup();
+    renderDraft(<DraftTab pieceId={ARTICLE_ID} />);
+    await loaded();
+    expect(screen.queryByText('It needs you')).not.toBeInTheDocument();
   });
 
   it('moves an article that needs you back to review', async () => {

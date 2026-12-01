@@ -1,11 +1,14 @@
 """Gate 5, lint: dialect conformance, standards ids, links that resolve, diagrams that render.
 
-Deterministic part (:func:`dialect_findings`, :func:`standards_findings`): the publish linter
-over **exactly** ``compose_document(meta, body)`` with the brief's citation ids
-(``publish.lint.lint_article``; errors block and are never overridable), converted with
+Deterministic part (:func:`dialect_findings`, :func:`standards_findings`,
+:func:`search_meta_findings`): the publish linter over **exactly** ``compose_document(meta,
+body)`` with the brief's citation ids and the site's live articles (``publish.lint.lint_article``;
+errors block and are never overridable), converted with
 ``from_publish_finding(..., body_start=frontmatter_length(meta))`` so spans index the body;
 standards ids (``validate_standard_ids``); deprecated product names from the pillars' renames
-(warn) and escaped citation labels left by the normalizer (warn).
+(warn), escaped citation labels left by the normalizer (warn) and the search metadata
+(``publish.lint.lint_search_meta``, warn). The search metadata is not in the content hash, so
+a report keeps the search warnings of its run; the live lint shows the current ones.
 
 Network part (:func:`network_findings`): every distinct https link and image is fetched with
 the egress helper (at most ``BW_GATES_MAX_LINKS_CHECKED``; GET, small byte cap) and every
@@ -14,7 +17,8 @@ Mermaid fence is rendered with ``services.render.render_mermaid_svg``.
 =======================  ========  ===============================================================
 code                     blocks    when
 =======================  ========  ===============================================================
-publish lint codes       errors    ``lint_article`` (``raw-html``, ``citation-unknown-source``...)
+publish lint codes       errors    ``lint_article`` (``raw-html``, ``citation-unknown-source``,
+                                   ``link-not-live``...)
 ``meta-incomplete``      hard      frontmatter fields unset
 ``frontmatter-invalid``  hard      a frontmatter value the dialect refuses
 ``diagram-failed``       hard      a Mermaid fence that does not render
@@ -27,6 +31,8 @@ publish lint codes       errors    ``lint_article`` (``raw-html``, ``citation-un
 ``deprecated-name``      no        a pillar rename's old name
 ``citation-escaped``     no        ``\\[^label\\]`` text (an undefined citation the normalizer
                                    escaped)
+``seo-*``                no        no SEO title or one over 60 characters, no SEO description or
+                                   one outside 120-160 characters
 =======================  ========  ===============================================================
 """
 
@@ -44,6 +50,7 @@ from blogwriter.core.egress import (
     EgressResponseError,
     EgressTooLargeError,
 )
+from blogwriter.domain.articles import ArticleMeta
 from blogwriter.domain.common import Finding, from_publish_finding
 from blogwriter.domain.ports import HttpGetter, RenderFailed, RenderService
 from blogwriter.domain.settings import PillarSettings, StandardsCatalog
@@ -51,12 +58,14 @@ from blogwriter.gates.document import ArticleText
 from blogwriter.gates.markdown import body_links, mermaid_diagrams
 from blogwriter.gates.settings import GatesSettings
 from blogwriter.gates.standards import validate_standard_ids
-from blogwriter.publish.lint import lint_article
+from blogwriter.publish.links import site_links
+from blogwriter.publish.lint import lint_article, lint_search_meta
 
 __all__ = [
     "LINK_PROBE_BYTES",
     "dialect_findings",
     "network_findings",
+    "search_meta_findings",
     "standards_findings",
 ]
 
@@ -66,15 +75,26 @@ _LINK_CONCURRENCY: Final = 4
 _ESCAPED_CITATION_RE: Final = re.compile(r"\\\[\^[^\]\s\\]+\\\]")
 
 
-def dialect_findings(text: ArticleText, *, source_ids: Collection[str] | None) -> list[Finding]:
+def dialect_findings(
+    text: ArticleText,
+    *,
+    source_ids: Collection[str] | None,
+    site_host: str | None = None,
+    live_slugs: Collection[str] | None = None,
+) -> list[Finding]:
     """The publish linter over the composed document (or the body alone when the frontmatter
-    cannot be composed: the ``meta-incomplete`` blocker then stands for it)."""
+    cannot be composed: the ``meta-incomplete`` blocker then stands for it). With
+    ``live_slugs`` (the site's live articles, on ``site_host``), a link to one of the site's
+    articles that is not live is ``link-not-live``."""
     findings: list[Finding] = []
     if text.compose_error is not None:
         findings.append(text.compose_error)
     document = text.checked
     raw = lint_article(
-        document, require_frontmatter=text.document is not None, source_ids=source_ids
+        document,
+        require_frontmatter=text.document is not None,
+        source_ids=source_ids,
+        site_links=site_links(site_host, live_slugs),
     )
     findings.extend(
         from_publish_finding(finding, document, body_start=text.body_start) for finding in raw
@@ -91,6 +111,12 @@ def dialect_findings(text: ArticleText, *, source_ids: Collection[str] | None) -
             )
         )
     return findings
+
+
+def search_meta_findings(meta: ArticleMeta) -> list[Finding]:
+    """The search-metadata warnings (no span: the fields are not in the body)."""
+    raw = lint_search_meta(meta.seo_title, meta.seo_description)
+    return [from_publish_finding(finding, "") for finding in raw]
 
 
 def standards_findings(

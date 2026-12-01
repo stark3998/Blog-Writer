@@ -1,6 +1,9 @@
 """The blocklist at the moment an article leaves the app (security rule 1.9.5): a term the owner
 adds after the gates ran is refused at approval, holds the scheduled publish and never reaches
-the public document or a push. Also the employer footer disclaimer on the live page."""
+the public document or a push. The employer policy's forbidden topics in the search metadata
+(not content: an edit after the gates ran leaves the report valid) likewise, unless the owner's
+override of gate 3 acknowledged the topic. Also the employer footer disclaimer on the live
+page."""
 
 from __future__ import annotations
 
@@ -14,8 +17,9 @@ import pytest
 from blogwriter.articles import transition
 from blogwriter.core.testing import OWNER_OID, asgi_client, principal_headers
 from blogwriter.db import NotFound
-from blogwriter.domain.articles import Article
+from blogwriter.domain.articles import Article, GateName, GateOverride, GateResult, GateVerdict
 from blogwriter.domain.base import to_iso
+from blogwriter.domain.common import Finding
 from blogwriter.domain.docstore import read_doc, save_singleton, update_doc
 from blogwriter.domain.settings import EmployerPolicy
 from blogwriter.domain.states import ArticleStatus
@@ -81,6 +85,102 @@ async def test_a_term_blocklisted_after_the_gates_refuses_approval(harness: Publ
     assert stored.publish.job_id is None
     now_response = await post(harness, article.id, "publish-now")
     assert now_response.status_code == 422
+
+
+async def test_blocklisted_search_metadata_refuses_approval(harness: PublishHarness) -> None:
+    """The search metadata ships (``seo``) but is not in the composed document gate 3 read."""
+    article = await seed_article(
+        harness.services, meta={"seoDescription": "How Contoso scoped every agent token."}
+    )
+    await block(harness, "Contoso")
+    response = await post(harness, article.id, "approve")
+    assert response.status_code == 422, response.text
+    fields = {finding["field"] for finding in response.json()["findings"]}
+    assert fields == {"meta.seoDescription"}
+    assert "Contoso" not in response.text
+
+
+TOPIC_DESCRIPTION = "What the layoffs meant for scoping every agent token."
+"""A search description that touches the employer policy's forbidden topic ``layoffs``."""
+
+
+async def forbid(harness: PublishHarness, *topics: str) -> None:
+    stamp = to_iso(harness.services.clock.now())
+    policy = EmployerPolicy.default(stamp).model_copy(update={"forbidden_topics": list(topics)})
+    await save_singleton(harness.services.store, policy, if_match=None)
+
+
+async def override_gate_3(harness: PublishHarness, article_id: str, topic_ref: str) -> None:
+    """The owner overrode gate 3 for a forbidden-topic finding (as the gates reported it)."""
+    stamp = to_iso(harness.services.clock.now())
+    finding = Finding(
+        code="forbidden-topic",
+        severity="block",
+        message="In the search title or description: Touches a topic (topic 1).",
+        ref=topic_ref,
+        overridable=True,
+    )
+    confidentiality = GateResult(
+        gate=GateName.CONFIDENTIALITY,
+        verdict=GateVerdict.FAIL,
+        findings=[finding],
+        ran_at=stamp,
+        override=GateOverride(reason="The topic is public news, not inside knowledge.", at=stamp),
+    )
+
+    def mutate(doc: Article) -> Article:
+        report = passing_report(doc, at=stamp)
+        results = [
+            confidentiality if result.gate is GateName.CONFIDENTIALITY else result
+            for result in report.results
+        ]
+        return doc.model_copy(update={"gates": report.model_copy(update={"results": results})})
+
+    await update_doc(harness.services.store, Article, article_id, mutate)
+
+
+async def test_a_forbidden_topic_in_the_search_metadata_refuses_approval(
+    harness: PublishHarness,
+) -> None:
+    """The search metadata is not content: edited after the gates ran, the report stays valid,
+    so approving reads it again against the current employer policy."""
+    article = await seed_article(harness.services, meta={"seoDescription": TOPIC_DESCRIPTION})
+    await forbid(harness, "layoffs")
+    response = await post(harness, article.id, "approve")
+    assert response.status_code == 422, response.text
+    problem = response.json()
+    assert problem["code"] == "forbidden_topic"
+    assert [(f["field"], f["ref"]) for f in problem["findings"]] == [
+        ("meta.seoDescription", "topic-1")
+    ]
+    assert "layoffs" not in response.text  # named by number, never quoted
+    assert (await article_of(harness, article.id)).status is S.IN_REVIEW
+    assert (await post(harness, article.id, "publish-now")).status_code == 422
+
+    await override_gate_3(harness, article.id, "topic-1")  # the owner acknowledged it
+    accepted = await post(harness, article.id, "approve")
+    assert accepted.status_code == 200, accepted.text
+
+
+async def test_a_forbidden_topic_added_after_approval_holds_the_scheduled_publish(
+    harness: PublishHarness, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    services = harness.services
+    article = await seed_article(services, meta={"seoDescription": TOPIC_DESCRIPTION})
+    response = await post(harness, article.id, "approve")
+    assert response.status_code == 200, response.text
+    await forbid(harness, "layoffs")  # the owner tightens the policy over the weekend
+    services.clock.set(MONDAY)
+    job = await harness.run_job(response.json()["jobId"])
+    assert job.status == "failed"
+    assert job.error is not None
+    assert job.error.code == "forbidden_topic"
+    stored = await article_of(harness, article.id)
+    assert (stored.status, stored.last_error) == (S.IN_REVIEW, "forbidden_topic")
+    assert await services.store.find("published-blogs") == []
+    assert alerts(caplog, "needs_attention") == [article.id]
+    assert "layoffs" not in json.dumps((await services.store.read("jobs", job.id)).body)
 
 
 async def test_an_unsaved_blocklist_refuses_approval(harness: PublishHarness) -> None:

@@ -322,6 +322,7 @@ def get_router() -> APIRouter:
                 meta=body.meta.to_meta(),
                 markdown=body.markdown,
                 now=clock.now(),
+                keep_fields=body.meta.unsent_search_fields(),
             )
         response.headers["ETag"] = saved.stored.etag
         return ArticleSaved(item=saved.stored.doc, etag=saved.stored.etag, findings=saved.findings)

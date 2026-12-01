@@ -15,6 +15,8 @@
   exact content, the pinned gated version, the brand kit, the brief and the image blob).
 - :func:`make_harness` and :meth:`PublishHarness.run_until`: the real job runner on the fake
   services with the publish job types registered and a sleep that advances the fake clock.
+- :func:`live_doc` and :func:`seed_published`: published-blogs documents for the site's live
+  articles (internal links: :mod:`blogwriter.publish.links`), stored as they are.
 """
 
 from __future__ import annotations
@@ -81,6 +83,7 @@ __all__ = [
     "FakeRun",
     "PublishHarness",
     "article_body",
+    "live_doc",
     "make_harness",
     "make_publish_settings",
     "owner_headers",
@@ -89,6 +92,7 @@ __all__ = [
     "publish_app",
     "save_blocklist",
     "seed_article",
+    "seed_published",
 ]
 
 SITE: Final = "https://site.test"
@@ -375,6 +379,40 @@ def article_body(*, image_src: str = IMAGE_SRC, extra: str = "") -> str:
     )
 
 
+def live_doc(
+    slug: str,
+    *,
+    title: str | None = None,
+    excerpt: str | None = None,
+    pillar: str = "agents",
+    tags: Sequence[str] = (),
+    published_at: str = "2026-11-20T09:00:00Z",
+) -> dict[str, object]:
+    """A ``status: published`` published-blogs document with what a listing of the site reads
+    (a body and the dates too, not every field the contract requires)."""
+    return {
+        "id": slug,
+        "slug": slug,
+        "schemaVersion": 2,
+        "status": "published",
+        "title": title or slug.replace("-", " ").capitalize(),
+        "excerpt": excerpt or f"What {slug.replace('-', ' ')} means in practice.",
+        "htmlContent": f"<p>The body of {slug}.</p>",
+        "publishedAt": published_at,
+        "updatedAt": published_at,
+        "date": published_at[:10],
+        "tags": list(tags),
+        "pillar": pillar,
+        "format": "deep-explainer",
+    }
+
+
+async def seed_published(store: Store, *docs: Mapping[str, object]) -> None:
+    """Store ``docs`` in ``published-blogs`` as they are (no contract check)."""
+    for doc in docs:
+        await store.upsert("published-blogs", dict(doc))
+
+
 def passing_report(article: Article, *, at: str) -> GateReport:
     """A complete gate report that passed on its own for ``article``'s exact content."""
     return GateReport(
@@ -632,12 +670,16 @@ def make_harness(
 
 
 def publish_app(harness: PublishHarness) -> FastAPI:
-    """The real app (auth, CSRF, problems) with the articles and publish routers."""
-    return make_app(
-        harness.services,
-        [articles_router(), get_router(settings=lambda: harness.settings)],
-        settings=make_settings(),
+    """The real app (auth, CSRF, problems) with the articles and publish routers (the publish
+    routes use the harness's settings, site, portfolio client and sleep)."""
+    runtime = harness.runtime
+    publish = get_router(
+        settings=lambda: harness.settings,
+        site=runtime.site,
+        portfolio=runtime.portfolio,
+        sleep=runtime.sleep,
     )
+    return make_app(harness.services, [articles_router(), publish], settings=make_settings())
 
 
 def owner_headers(etag: str | None = None) -> dict[str, str]:

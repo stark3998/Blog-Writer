@@ -21,10 +21,12 @@ from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
+from blogwriter.domain.articles import is_plain_line
 from blogwriter.domain.base import SLUG_PATTERN
 from blogwriter.domain.common import Citation
 from blogwriter.publish.dialect import MERMAID_LANGUAGE, SourceTooLargeError, info_language
 from blogwriter.publish.frontmatter import Frontmatter, dump_frontmatter
+from blogwriter.publish.links import SiteLinks
 from blogwriter.publish.lint import lint_article
 from blogwriter.publish.normalize import normalize_markdown
 from blogwriter.publish.parser import dialect_parser
@@ -47,6 +49,7 @@ __all__ = [
     "mermaid_sources",
     "normalize_body",
     "plain_text",
+    "search_text",
     "slug_of",
     "tag_slugs",
 ]
@@ -111,6 +114,20 @@ def plain_text(text: str | None, max_chars: int) -> str:
         return ""
     cleaned = _CONTROL_RE.sub(" ", text).replace("<", "").replace(">", "")
     return clip(cleaned, max_chars).strip(" \"'")
+
+
+def search_text(text: str | None, max_chars: int) -> str | None:
+    """Search metadata from a model reply: :func:`plain_text`, never cut, or ``None`` when it is
+    longer than ``max_chars`` (the hard cap: a snippet cut mid-thought reads worse than none, and
+    without one the lint says it is missing and the portfolio falls back to the title and the
+    excerpt) or nothing is left that ``ArticleMeta`` takes (one line of plain text:
+    ``is_plain_line``)."""
+    if not text:
+        return None
+    cleaned = plain_text(text, len(text))  # collapsing whitespace only shortens it: no cut
+    if not cleaned or len(cleaned) > max_chars or not is_plain_line(cleaned):
+        return None
+    return cleaned
 
 
 def slug_of(text: str | None, max_chars: int = 80) -> str | None:
@@ -404,12 +421,15 @@ def normalize_body(body: str) -> NormalizedBody:
     )
 
 
-def dialect_errors(body: str, source_ids: Collection[str]) -> tuple[LintIssue, ...]:
+def dialect_errors(
+    body: str, source_ids: Collection[str], *, site: SiteLinks | None = None
+) -> tuple[LintIssue, ...]:
     """The publish linter's errors for ``body`` behind a valid frontmatter head, with citations
-    bound to ``source_ids`` (what gate 5 will refuse), by code and body line."""
+    bound to ``source_ids`` and links to the site's articles judged against ``site`` (what
+    gate 5 will refuse), by code and body line."""
     if not body.strip():
         return ()
-    findings = lint_article(f"{_PLACEHOLDER_HEAD}\n{body}", source_ids=source_ids)
+    findings = lint_article(f"{_PLACEHOLDER_HEAD}\n{body}", source_ids=source_ids, site_links=site)
     return tuple(
         LintIssue(finding.code, _body_line(finding.line, _HEAD_LINES))
         for finding in findings

@@ -40,6 +40,7 @@ export interface CadenceDraft {
   vetoNotice: WeeklyTimeDraft;
   articlePublish: WeeklyTimeDraft;
   minVetoLeadHours: string;
+  maxNewArticlesPerWeek: string;
   businessHoursStart: string;
   businessHoursEnd: string;
   postSlots: SlotDraft[];
@@ -127,6 +128,7 @@ export function toCadenceDraft(item: CadenceSettings): CadenceDraft {
     vetoNotice: weekly(item.vetoNotice, 'vetoNotice'),
     articlePublish: weekly(item.articlePublish, 'articlePublish'),
     minVetoLeadHours: String(item.minVetoLeadHours),
+    maxNewArticlesPerWeek: String(item.maxNewArticlesPerWeek),
     businessHoursStart: item.businessHoursStart,
     businessHoursEnd: item.businessHoursEnd,
     // Keys by position: stable for one load of the document, and equal on every call, so a draft
@@ -208,6 +210,7 @@ export function cadenceProblems(draft: CadenceDraft): Record<string, string> {
   for (const field of WEEKLY_FIELDS) time(`${field}.time`, draft[field].time);
   range('planLeadMinutes', draft.planLeadMinutes, 0, 720);
   const lead = range('minVetoLeadHours', draft.minVetoLeadHours, 24, 168);
+  range('maxNewArticlesPerWeek', draft.maxNewArticlesPerWeek, 1, 7);
   time('businessHoursStart', draft.businessHoursStart);
   time('businessHoursEnd', draft.businessHoursEnd);
   time('backupTime', draft.backupTime);
@@ -295,6 +298,7 @@ export function toCadenceBody(draft: CadenceDraft, base: CadenceSettings): Caden
     vetoNotice: at(draft.vetoNotice, base.vetoNotice),
     articlePublish: at(draft.articlePublish, base.articlePublish),
     minVetoLeadHours: whole(draft.minVetoLeadHours),
+    maxNewArticlesPerWeek: whole(draft.maxNewArticlesPerWeek),
     businessHoursStart: draft.businessHoursStart,
     businessHoursEnd: draft.businessHoursEnd,
     postSlots: draft.postSlots.map((slot) => {

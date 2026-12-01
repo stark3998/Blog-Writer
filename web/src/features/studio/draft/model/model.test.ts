@@ -10,9 +10,33 @@ import { articleFixture, finding, gateResult, gatesViewFixture, MACHINES, SAMPLE
 import { citationIds, countWords, outlineOf, readingMinutes } from './document';
 import { fromLocalInput, plural } from './format';
 import { gateCleared, gateOverridable, gatePassed, gateState, sortFindings, summarizeGates } from './gates';
-import { draftFromMeta, metaForSave, metaKey, missingForPublish, parseTags, slugify, validateMetaDraft, EMPTY_META_DRAFT } from './meta';
+import {
+  charCount,
+  draftFromMeta,
+  metaForSave,
+  metaKey,
+  missingForPublish,
+  parseTags,
+  slugify,
+  validateMetaDraft,
+  EMPTY_META_DRAFT,
+  SEO_DESCRIPTION_MAX,
+  SEO_TITLE_MAX,
+} from './meta';
 import { locateSpan, visibleText } from './spans';
-import { articleActions, hasEdge, lastErrorMessage, NO_ACTIONS, ownerMove, readOnlyReason, STATUS_LABELS, writerOf } from './status';
+import {
+  articleActions,
+  hasEdge,
+  heldByRateLimit,
+  heldMessage,
+  lastErrorMessage,
+  NO_ACTIONS,
+  ownerMove,
+  readOnlyReason,
+  STATUS_LABELS,
+  writerOf,
+} from './status';
+import type { ArticleStatus } from './types';
 
 const schema = getSchema(createArticleExtensions());
 
@@ -105,6 +129,32 @@ describe('status rules', () => {
     expect(lastErrorMessage('something_new')).toBe('The last run stopped with an error.');
     expect(lastErrorMessage(null)).toBeUndefined();
   });
+
+  it('explains why publishing held an article back to review', () => {
+    const held = (lastError: string | null, status: ArticleStatus = 'in_review') => heldMessage(articleFixture({ status, lastError }));
+    expect(held('publish_rate_limited')).toBe(lastErrorMessage('publish_rate_limited'));
+    expect(held('overlap_live_article')).toMatch(/^Publishing was held: it overlaps a live article, or one being published/);
+    expect(held('publish_late')).toMatch(/^Publishing was held: it would have gone out more than an hour late/);
+    expect(held('gates_blocking')).toBe('Publishing was held: some gates block publishing. Fix or override them, then approve it again.');
+    // The publish check's blocklist hit, not the pipeline's: the gates run again, no pipeline.
+    expect(held('blocklist_hit')).toMatch(/added after the gates ran/);
+    expect(held('veto_not_delivered')).toMatch(/^Auto-publish was held/);
+    expect(held('something_new')).toBe('The last run stopped with an error.');
+    expect(held(null)).toBeUndefined();
+    expect(held('publish_rate_limited', 'approved')).toBeUndefined();
+    // The ledger of first publishes cannot be read: the message names the repair.
+    expect(held('ledger_unreadable')).toMatch(/Delete that document to repair it/);
+    expect(lastErrorMessage('ledger_unreadable')).toBe(held('ledger_unreadable'));
+  });
+
+  it('knows the limit of new articles held a publish from the publish job’s own record first', () => {
+    const publish = { live: false, auto: false, lastError: 'publish_rate_limited' };
+    // A System retry the limit stopped: the failure's code stays in `lastError` of the article.
+    expect(heldByRateLimit({ lastError: 'render_mermaid_error', publish })).toBe(true);
+    expect(heldByRateLimit({ lastError: 'publish_rate_limited', publish: { live: false, auto: false } })).toBe(true);
+    expect(heldByRateLimit({ lastError: 'publish_rate_limited', publish: { ...publish, lastError: 'build_failed' } })).toBe(false);
+    expect(heldByRateLimit({ lastError: null, publish: { ...publish, publishedAt: '2026-11-20T14:00:00.000000Z' } })).toBe(false);
+  });
 });
 
 describe('gate rules (domain.articles.GateResult)', () => {
@@ -169,6 +219,24 @@ describe('article details', () => {
     expect(metaKey(meta)).toBe(metaKey({ ...meta }));
     expect(parseTags(' a, ,b ')).toEqual(['a', 'b']);
     expect(missingForPublish({ title: 'T', tags: [] })).toEqual(['Slug', 'Excerpt', 'Pillar', 'Format']);
+  });
+
+  it('checks the search fields as plain text within the server’s limits and saves them like the others', () => {
+    const errors = validateMetaDraft({ ...EMPTY_META_DRAFT, seoTitle: 'Has <b>', seoDescription: 'd'.repeat(SEO_DESCRIPTION_MAX + 1) });
+    expect(errors.seoTitle).toMatch(/Plain text/);
+    expect(errors.seoDescription).toBe('Use at most 170 characters.');
+    // Characters as the server counts them: code points, not UTF-16 units.
+    expect(charCount('Entra ✓ 🔐')).toBe(9);
+    expect(validateMetaDraft({ ...EMPTY_META_DRAFT, seoTitle: '🔐'.repeat(SEO_TITLE_MAX) })).toEqual({});
+    expect(validateMetaDraft({ ...EMPTY_META_DRAFT, seoTitle: '🔐'.repeat(SEO_TITLE_MAX + 1) }).seoTitle).toBe('Use at most 70 characters.');
+
+    const saved = { ...articleFixture().meta, seoTitle: 'Saved search title' };
+    expect(draftFromMeta(saved)).toMatchObject({ seoTitle: 'Saved search title', seoDescription: '' });
+    const draft = { ...draftFromMeta(saved), seoTitle: ' Leading space', seoDescription: 'A new snippet.' };
+    const meta = metaForSave(draft, validateMetaDraft(draft), saved);
+    expect(meta).toMatchObject({ seoTitle: 'Saved search title', seoDescription: 'A new snippet.' });
+    expect(metaForSave({ ...draft, seoTitle: '', seoDescription: '' }, {}, saved)).toMatchObject({ seoTitle: null, seoDescription: null });
+    expect(metaKey(meta)).not.toBe(metaKey({ ...meta, seoDescription: null }));
   });
 
   it('makes slugs from titles at a word boundary', () => {

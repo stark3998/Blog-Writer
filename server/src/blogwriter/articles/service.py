@@ -16,8 +16,11 @@ top of the current document. Only a changed ``version`` (another tab, a restore)
 :class:`StaleArticle` carries the current document for the conflict dialog.
 
 Every content write increments ``version`` and recomputes ``content_sha256``, the word counts and
-``clearance.required``. Every write is validated before any I/O (``domain.docstore``);
-normalization and word counts run in a worker thread before the compare-and-swap loop.
+``clearance.required``. A change of the search metadata alone (``seoTitle``, ``seoDescription``)
+is a content write too (a new version), but the content hash leaves it out, so the gate report,
+the clearance attestation and an approval stay valid. Every write is validated before any I/O
+(``domain.docstore``); normalization and word counts run in a worker thread before the
+compare-and-swap loop.
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Final, Literal
@@ -52,6 +55,7 @@ from blogwriter.core.logging import register_log_fields
 from blogwriter.db import PreconditionFailed, Store
 from blogwriter.domain.api import ApiModel
 from blogwriter.domain.articles import (
+    SEO_FIELDS,
     Article,
     ArticleMeta,
     Clearance,
@@ -155,6 +159,12 @@ def _keep() -> int:
     return get_settings().keep_versions
 
 
+def _same_content(doc: Article, sha: str, search: tuple[str | None, str | None]) -> bool:
+    """Whether ``doc`` already has this content (its hash) and this search metadata
+    (``ArticleMeta.search_meta()``, which the hash leaves out)."""
+    return doc.compute_sha256() == sha and doc.meta.search_meta() == search
+
+
 # --------------------------------------------------------------------------------------------
 # Create
 # --------------------------------------------------------------------------------------------
@@ -247,6 +257,7 @@ async def owner_save(
     markdown: str,
     now: datetime,
     update: Callable[[Article], Article] | None = None,
+    keep_fields: Collection[str] = (),
 ) -> SavedArticle:
     """The owner's autosave (``PUT /api/articles/{id}``).
 
@@ -260,7 +271,12 @@ async def owner_save(
     ``update`` applies other owner fields in the same write (the illustrations' alt text next to
     the body that shows it); it must not change the meta or the body. With an ``update``, an
     unchanged body still writes the update (without a new version).
+
+    ``keep_fields`` names search-metadata fields (``SEO_FIELDS``) the request did not send: they
+    keep their stored values, so an editor that predates them never clears them.
     """
+    if not set(keep_fields) <= SEO_FIELDS:
+        raise ValueError("only the search metadata keeps its stored value")
     check_markdown_size(markdown)
     current = await read_doc(store, Article, article_id)
     _check_owner_save(current, if_match=if_match, base_version=base_version)
@@ -273,7 +289,11 @@ async def owner_save(
             current = await read_doc(store, Article, article_id)
             _check_owner_save(current, if_match=if_match, base_version=base_version)
         doc = current.doc
-        unchanged = doc.compute_sha256() == target_sha
+        if keep_fields:
+            # The search metadata is not in the content hash: ``target_sha`` still holds.
+            stored_values = {name: getattr(doc.meta, name) for name in keep_fields}
+            meta = meta.model_copy(update=stored_values)
+        unchanged = _same_content(doc, target_sha, meta.search_meta())
         if unchanged and update is None:
             return SavedArticle(current, findings)
         if unchanged:
@@ -296,8 +316,9 @@ async def owner_save(
             )
         if update is not None:
             before = changed.compute_sha256()
+            meta_before = changed.meta.search_meta()
             changed = update(changed)
-            if changed.compute_sha256() != before:
+            if not _same_content(changed, before, meta_before):
                 raise ValueError("an owner save's update must not change the meta or the body")
         try:
             stored = await replace_doc(store, changed, if_match=current.etag)
@@ -359,7 +380,7 @@ async def pipeline_write(
         new_meta = meta if meta is not None else doc.meta
         new_markdown = markdown if markdown is not None else doc.markdown
         new_sha = content_sha256(new_meta, new_markdown)
-        content_changed = new_sha != doc.compute_sha256()
+        content_changed = not _same_content(doc, new_sha, new_meta.search_meta())
         updates: dict[str, object] = {}
         if served_by:
             updates["served_by"] = [
@@ -496,7 +517,7 @@ async def _settle_content(
     """Derived fields after a transition's ``update``: unchanged content keeps them; changed
     content must come from the writer of the current state and gets a new version."""
     new_sha = changed.compute_sha256()
-    if new_sha == before.compute_sha256():
+    if _same_content(before, new_sha, changed.meta.search_meta()):
         return changed.model_copy(
             update={
                 "version": before.version,
@@ -642,7 +663,7 @@ async def restore_version(
     meta = source.doc.meta
     target_sha = content_sha256(meta, prepared.text)
     doc = current.doc
-    if target_sha == doc.compute_sha256():
+    if _same_content(doc, target_sha, meta.search_meta()):
         return current
     stamp = to_iso(now)
     required = await clearance_required(store, meta, doc.owner_signals)

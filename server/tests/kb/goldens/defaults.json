@@ -323,6 +323,7 @@
       "time": "09:00"
     },
     "minVetoLeadHours": 48,
+    "maxNewArticlesPerWeek": 2,
     "businessHoursStart": "09:00",
     "businessHoursEnd": "17:00",
     "postSlots": [

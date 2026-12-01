@@ -323,6 +323,64 @@ async def test_markdown_over_512_kib_is_413(client: httpx.AsyncClient, store: St
     assert too_large.json()["code"] == "markdown_too_large"
 
 
+async def test_autosave_keeps_search_metadata_it_does_not_send(
+    client: httpx.AsyncClient, store: Store
+) -> None:
+    article = await seed(store)
+    search = {"seoTitle": "Entra Agent ID: scope tokens", "seoDescription": "Per-call scopes."}
+    first = await put(
+        client,
+        article.id,
+        await etag_of(store, article.id),
+        markdown="Body.",
+        base_version=0,
+        meta={**FULL_META, **search},
+    )
+    assert first.status_code == 200, first.text
+    assert {key: first.json()["item"]["meta"][key] for key in search} == search
+    older_editor = await put(
+        client, article.id, first.json()["etag"], markdown="Body.", base_version=1, meta=FULL_META
+    )
+    assert older_editor.status_code == 200
+    assert {key: older_editor.json()["item"]["meta"][key] for key in search} == search
+    cleared = await put(
+        client,
+        article.id,
+        older_editor.json()["etag"],
+        markdown="Body.",
+        base_version=1,
+        meta={**FULL_META, "seoTitle": None, "seoDescription": None},
+    )
+    assert cleared.status_code == 200
+    assert "seoTitle" not in cleared.json()["item"]["meta"]
+    assert cleared.json()["item"]["version"] == 2
+
+
+@pytest.mark.parametrize(
+    "search",
+    [
+        {"seoTitle": "Has a <tag>"},
+        {"seoTitle": " Leading space"},
+        {"seoDescription": "Two\nlines"},
+        {"seoTitle": "t" * 71},
+        {"seoDescription": "d" * 171},
+    ],
+)
+async def test_search_metadata_must_be_plain_short_text(
+    client: httpx.AsyncClient, store: Store, search: dict[str, str]
+) -> None:
+    article = await seed(store)
+    response = await put(
+        client,
+        article.id,
+        await etag_of(store, article.id),
+        markdown="Body.",
+        base_version=0,
+        meta={**FULL_META, **search},
+    )
+    assert response.status_code == 422
+
+
 async def test_text_the_store_cannot_hold_is_422(client: httpx.AsyncClient, store: Store) -> None:
     article = await seed(store)
     content = '{"meta": {}, "markdown": "bad \\ud800 text", "baseVersion": 0}'

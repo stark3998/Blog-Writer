@@ -2,17 +2,22 @@
 
 With ``BW_PUBLISH_INDEXNOW_KEY`` set, the publish job tells IndexNow which pages changed as soon
 as the change is live, so search engines recrawl them: ``publish.article``'s ``verify`` step,
-once the page carries the new version, sends the article, ``/blog``, ``/sitemap.xml``, the
-article's topic hub ``/topics/<pillar>`` and, for an article about Microsoft Ignite 2026,
-``/ignite-2026`` (:func:`publish_urls`); ``publish.unpublish``'s ``verify`` step, once the page
-is gone, sends the article URL.
+once the page carries the new version, sends the article, the home page ``/`` (it lists the
+latest posts), ``/blog``, ``/sitemap.xml``, every topic hub that lists the article
+(``/topics/<id>``: :func:`topic_hubs`), ``/ignite-2026`` for an article about Microsoft Ignite
+2026 and the article's previous slugs, which now redirect to it (:func:`publish_urls`).
+``publish.unpublish``'s ``verify`` step, once the page is gone, sends the same pages: the
+article URL and its previous slugs are gone and the lists drop it (:func:`unpublish_urls`).
+The owner's refresh of a live article's search metadata (:mod:`blogwriter.publish.metadata`)
+sends the article URL.
 
 The request is the protocol's JSON ``POST`` to :data:`INDEXNOW_ENDPOINT` (the shared endpoint,
 which forwards to every participating search engine) through the egress helper
 (``services.egress.post_json``): ``host``, ``key``, ``keyLocation`` and ``urlList``
 (:func:`payload`). The portfolio serves the key at ``<site origin>/<key>.txt`` from its own
-``INDEXNOW_KEY``, so both must hold the same value. Only URLs on the site origin's host are sent
-(:func:`on_site`): IndexNow refuses a request that names another host.
+``INDEXNOW_KEY``, so both must hold the same value. Only URLs on the site origin's host are sent,
+each once and at most :data:`MAX_URLS` (:func:`on_site`): IndexNow refuses a request that names
+another host or more URLs.
 
 Best effort: :func:`ping` never raises (cancellation aside) and never fails the job. A transport
 failure or a 5xx answer is retried once after :data:`RETRY_DELAY_SECONDS`; a 429 (too many
@@ -27,6 +32,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Final, Literal
 from urllib.parse import urlsplit
 
@@ -40,30 +46,39 @@ from blogwriter.publish.settings import PublishSettings
 
 __all__ = [
     "BLOG_PATH",
+    "HOME_PATH",
     "IGNITE_PATH",
     "INDEXNOW_ENDPOINT",
     "MAX_ATTEMPTS",
+    "MAX_URLS",
     "RETRY_DELAY_SECONDS",
     "SITEMAP_PATH",
     "TOPICS_PATH",
+    "TOPIC_TAGS",
     "IndexNowResult",
     "Outcome",
     "is_ignite_2026",
+    "normalize_tag",
     "on_site",
     "payload",
     "ping",
     "publish_urls",
+    "topic_hubs",
+    "unpublish_urls",
 ]
 
 INDEXNOW_ENDPOINT: Final = "https://api.indexnow.org/indexnow"
+HOME_PATH: Final = "/"
 BLOG_PATH: Final = "/blog"
 SITEMAP_PATH: Final = "/sitemap.xml"
 TOPICS_PATH: Final = "/topics/"
-"""The portfolio's topic hubs: ``/topics/<pillar>``."""
+"""The portfolio's topic hubs: ``/topics/<id>`` for the ids of :data:`TOPIC_TAGS`."""
 IGNITE_PATH: Final = "/ignite-2026"
 """The portfolio's Microsoft Ignite 2026 hub."""
 MAX_ATTEMPTS: Final = 2
 """The request and at most one retry."""
+MAX_URLS: Final = 10_000
+"""The most URLs one IndexNow request may name (the protocol's limit)."""
 RETRY_DELAY_SECONDS: Final = 5.0
 MAX_ANSWER_BYTES: Final = 64 * 1024
 
@@ -75,6 +90,72 @@ sending)."""
 
 _logger: Final = logging.getLogger("blogwriter.publish.indexnow")
 register_log_fields("indexnow_outcome", "url_count", "attempts", "job_id", "operation")
+
+# The portfolio's topic hubs (TOPIC_IDS and each topic's `tags` in TOPICS, its src/lib/topics.ts),
+# in its order: /topics/<id> lists a post whose pillar is the id or one of whose tags is in the
+# list (isInTopic). Keep both sides equal; a test pins these values.
+TOPIC_TAGS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
+    {
+        "agents": frozenset(
+            {
+                "agents",
+                "ai-agents",
+                "agentic-ai",
+                "mcp",
+                "copilot-studio",
+                "agent-365",
+                "hosted-agents",
+            }
+        ),
+        "identity": frozenset(
+            {
+                "identity",
+                "entra",
+                "entra-id",
+                "entra-agent-id",
+                "entra-external-id",
+                "microsoft-entra",
+                "azure-entra",
+                "workload-identity-federation",
+                "identity-governance",
+                "identity-and-access-management",
+                "conditional-access",
+                "pim",
+            }
+        ),
+        "governance": frozenset(
+            {
+                "governance",
+                "ai-governance",
+                "agent-governance",
+                "cloud-governance",
+                "azure-policy",
+                "compliance",
+                "sovereign-cloud",
+                "digital-sovereignty",
+            }
+        ),
+    }
+)
+"""Topic hub id -> the tags (besides the pillar itself) that also put a post in it."""
+_TAG_SEPARATORS: Final = re.compile(r"[\s_]+")
+
+
+def normalize_tag(tag: str) -> str:
+    """The portfolio's ``normalizeTag``: "Azure Policy" and "azure-policy" are the same tag."""
+    return _TAG_SEPARATORS.sub("-", tag.strip().lower())
+
+
+def topic_hubs(pillar: str | None, tags: Iterable[str]) -> list[str]:
+    """The ids of the topic hubs that list a post (the portfolio's ``isInTopic``), in its
+    order: the pillar's own hub, and every hub one of the tags belongs to."""
+    normalized = {normalize_tag(tag) for tag in tags}
+    return [
+        topic
+        for topic, topic_tags in TOPIC_TAGS.items()
+        if pillar == topic or not normalized.isdisjoint(topic_tags)
+    ]
+
 
 # The portfolio's rule for its /ignite-2026 hub (isIgnite2026 in its src/lib/topics.ts).
 _IGNITE_2026_TITLE: Final = re.compile(r"ignite\s*2026", re.IGNORECASE)
@@ -102,33 +183,61 @@ def is_ignite_2026(title: str | None, tags: Iterable[str]) -> bool:
     return False
 
 
-def publish_urls(settings: PublishSettings, slug: str, meta: ArticleMeta) -> list[str]:
-    """The pages a publish of ``slug`` changes: the article, the blog index, the sitemap, the
-    article's topic hub and, for an Ignite 2026 article, the Ignite hub (``[]`` without a site
-    origin)."""
+def publish_urls(
+    settings: PublishSettings,
+    slug: str,
+    meta: ArticleMeta,
+    *,
+    previous_slugs: Iterable[str] = (),
+) -> list[str]:
+    """The pages a publish of ``slug`` changes: the article, the home page, the blog index, the
+    sitemap, every topic hub that lists it, the Ignite hub for an Ignite 2026 article, and the
+    ``previous_slugs`` that now redirect to it (``[]`` without a site origin)."""
     origin = settings.site_origin
     if origin is None:
         return []
-    urls = [settings.article_url(slug), f"{origin}{BLOG_PATH}", f"{origin}{SITEMAP_PATH}"]
-    if meta.pillar is not None:
-        urls.append(f"{origin}{TOPICS_PATH}{meta.pillar}")
+    urls = [
+        settings.article_url(slug),
+        f"{origin}{HOME_PATH}",
+        f"{origin}{BLOG_PATH}",
+        f"{origin}{SITEMAP_PATH}",
+    ]
+    urls.extend(f"{origin}{TOPICS_PATH}{topic}" for topic in topic_hubs(meta.pillar, meta.tags))
     if is_ignite_2026(meta.title, meta.tags):
         urls.append(f"{origin}{IGNITE_PATH}")
+    urls.extend(settings.article_url(old) for old in previous_slugs if old != slug)
     return urls
 
 
+def unpublish_urls(
+    settings: PublishSettings,
+    slug: str,
+    meta: ArticleMeta,
+    *,
+    previous_slugs: Iterable[str] = (),
+) -> list[str]:
+    """The pages an unpublish of ``slug`` changes: the same as its publish (the article and the
+    old slugs redirecting to it are gone; the lists, the sitemap and the hubs drop it)."""
+    return publish_urls(settings, slug, meta, previous_slugs=previous_slugs)
+
+
 def on_site(urls: Iterable[str], site_origin: str) -> list[str]:
-    """The ``urls`` on the site origin's host, each once and in order: ``https``, exactly the
-    origin's host and port, no credentials. Anything else is dropped."""
+    """The ``urls`` on the site origin's host, each once and in order, at most
+    :data:`MAX_URLS`: ``https``, exactly the origin's host and port, no credentials. Anything
+    else is dropped."""
     host = urlsplit(site_origin).netloc
     kept: list[str] = []
+    seen: set[str] = set()
     for url in urls:
+        if len(kept) >= MAX_URLS:
+            break
         try:
             parts = urlsplit(url)
         except ValueError:
             continue
-        if parts.scheme == "https" and parts.netloc == host and url not in kept:
+        if parts.scheme == "https" and parts.netloc == host and url not in seen:
             kept.append(url)
+            seen.add(url)
     return kept
 
 
@@ -212,10 +321,11 @@ async def ping(
     urls: Sequence[str],
     *,
     sleep: Callable[[float], Awaitable[None]],
-    job_id: str,
+    job_id: str | None,
     operation: str,
 ) -> IndexNowResult:
     """Tell IndexNow that ``urls`` changed, when the key is set (see the module documentation).
+    ``job_id`` is ``None`` outside a job (the owner's metadata refresh).
 
     Never raises (cancellation aside): a verified publish or unpublish never fails here."""
     key = settings.indexnow_key

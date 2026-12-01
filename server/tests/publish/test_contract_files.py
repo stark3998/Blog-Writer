@@ -57,6 +57,7 @@ V2_FIELDS: Final = (
     "corrections",
     "canonicalUrl",
     "seo",
+    "contentModifiedAt",
 )
 
 

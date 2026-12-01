@@ -45,6 +45,8 @@ from blogwriter.articles import (
 from blogwriter.core.logging import register_log_fields
 from blogwriter.db import NotFound, PreconditionFailed, Store
 from blogwriter.domain.articles import (
+    MAX_SEO_DESCRIPTION,
+    MAX_SEO_TITLE,
     Article,
     ArticleMeta,
     CalibrationFlags,
@@ -103,11 +105,13 @@ from blogwriter.gates import (
     RUBRIC_OVERALL_MIN,
     RUBRIC_SPECIFICITY_MIN,
     SlopDetectors,
+    gates_settings,
     run_gates_detailed,
     save_report,
 )
 from blogwriter.jobs import ClaimLost, JobFailed, StepContext
 from blogwriter.pipeline.interviews import INTERVIEW_KEY, SubjectIncomplete, generate_interview
+from blogwriter.pipeline.links import LinkTargets, link_targets
 from blogwriter.pipeline.material import (
     Material,
     load_material,
@@ -142,9 +146,11 @@ from blogwriter.pipeline.text import (
     mermaid_sources,
     normalize_body,
     plain_text,
+    search_text,
     slug_of,
     tag_slugs,
 )
+from blogwriter.publish.links import SiteLinks
 from blogwriter.research import create_run, start_run
 from blogwriter.storage import store_media
 from blogwriter.stories import StoryBank
@@ -643,6 +649,8 @@ def _tidy_outline(outline: OutlineOut, material: Material, brief: Brief) -> Outl
         update={
             "title": plain_text(outline.title, 150),
             "excerpt": plain_text(outline.excerpt, 400),
+            "seo_title": search_text(outline.seo_title, MAX_SEO_TITLE),
+            "seo_description": search_text(outline.seo_description, MAX_SEO_DESCRIPTION),
             "slug": slug_of(outline.slug) or slug_of(outline.title) or "",
             "tags": tag_slugs(outline.tags),
             "thesis": clip(outline.thesis, 400),
@@ -723,6 +731,32 @@ def _plan(run: _Run) -> tuple[_PlanState, OutlineOut]:
 
 
 # --------------------------------------------------------------------------------------------
+# Internal links (draft and revise)
+# --------------------------------------------------------------------------------------------
+
+
+def _links(material: Material, article: Article, meta: ArticleMeta) -> LinkTargets:
+    """The site's live articles (most related to ``meta`` first) and hubs the drafter or the
+    reviser may link, on gate 7's site origin; never the article itself."""
+    published = article.publish
+    return link_targets(
+        material.live,
+        title=meta.title,
+        slug=meta.slug,
+        pillar=meta.pillar or material.pillar.id,
+        tags=meta.tags,
+        blocklist=material.blocklist,
+        origin=gates_settings().site_origin,
+        exclude=[slug for slug in (published.slug, *published.previous_slugs) if slug],
+    )
+
+
+def _site(material: Material) -> SiteLinks:
+    """What gates 5 and 7 judge links to the site's articles against."""
+    return SiteLinks(host=gates_settings().site_host, live=material.live_slugs)
+
+
+# --------------------------------------------------------------------------------------------
 # draft
 # --------------------------------------------------------------------------------------------
 
@@ -739,6 +773,9 @@ def _meta_for(current: ArticleMeta, outline: OutlineOut, material: Material) -> 
     values: dict[str, object] = {
         "title": title,
         "excerpt": current.excerpt or plain_text(outline.excerpt, 400) or None,
+        "seoTitle": current.seo_title or search_text(outline.seo_title, MAX_SEO_TITLE),
+        "seoDescription": current.seo_description
+        or search_text(outline.seo_description, MAX_SEO_DESCRIPTION),
         "slug": current.slug or slug_of(outline.slug) or slug_of(title),
         "tags": list(current.tags) or tag_slugs(outline.tags),
         "pillar": current.pillar or material.pillar.id,
@@ -776,6 +813,7 @@ async def _draft(run: _Run) -> JsonValue:
     plan, outline = _plan(run)
     material = await load_material(run.services, stored.doc, now=run.now())
     brief = material.require_brief()
+    meta = _meta_for(stored.doc.meta, outline, material)
     request = drafting_request(
         guide=material.guide,
         brief=brief,
@@ -784,6 +822,7 @@ async def _draft(run: _Run) -> JsonValue:
         outline=outline,
         pack=material.pack,
         pillar=material.pillar,
+        links=_links(material, stored.doc, meta),
     )
     screen_request(request, material.blocklist)
     await _start_write(run, stored.doc)
@@ -808,7 +847,7 @@ async def _draft(run: _Run) -> JsonValue:
     written = await _write(
         run,
         markdown=body.text,
-        meta=_meta_for(stored.doc.meta, outline, material),
+        meta=meta,
         served_by=records,
         review_only=reasons,
         note=f"Draft (pipeline run {run.number_for(stored.doc)})",
@@ -894,7 +933,9 @@ def _slop_findings(checker: SlopChecker | None, body: str) -> list[Finding]:
     return detectors.check(body)
 
 
-def _checks(body: str, source_ids: Collection[str], checker: SlopChecker | None) -> _Checks:
+def _checks(
+    body: str, source_ids: Collection[str], checker: SlopChecker | None, site: SiteLinks
+) -> _Checks:
     """Deterministic checks of a draft (CPU-bound: call in a thread)."""
     words, _ = word_stats(body)
     slop = _slop_findings(checker, body)
@@ -903,7 +944,7 @@ def _checks(body: str, source_ids: Collection[str], checker: SlopChecker | None)
     budget = max(_SLOP_BUDGET_MIN, SLOP_REVISE_PER_1000_WORDS * words / 1000.0)
     return _Checks(
         words=words,
-        errors=dialect_errors(body, source_ids),
+        errors=dialect_errors(body, source_ids, site=site),
         slop=tuple(slop),
         slop_over=structural + 0.5 * tells > budget,
     )
@@ -983,6 +1024,7 @@ async def _critique_revise(run: _Run) -> JsonValue:
     bank = _bank_for(run, material, stored.doc)
     plan = _state(_PlanState, run.ctx.outputs.get("outline"))
     source_ids = [citation.id for citation in brief.citations]
+    site = _site(material)
     while state.stopped is None:
         article = (await _own(run, {_S.DRAFTING})).doc
         texts = [article.markdown, article.meta.title or "", article.meta.excerpt or ""]
@@ -990,7 +1032,9 @@ async def _critique_revise(run: _Run) -> JsonValue:
             # Nothing that matches the blocklist goes to a model: gate 3 reports it.
             state = state.model_copy(update={"stopped": "blocklist_hit"})
             break
-        checks = await asyncio.to_thread(_checks, article.markdown, source_ids, run.services.slop)
+        checks = await asyncio.to_thread(
+            _checks, article.markdown, source_ids, run.services.slop, site
+        )
         critique = state.critique
         if critique is None:
             critique, refused = await _critique(run, material, brief, bank, article, checks.words)
@@ -1032,6 +1076,7 @@ async def _critique_revise(run: _Run) -> JsonValue:
             words=checks.words,
             errors=checks.errors,
             slop=slop_notes(article.markdown, checks.slop),
+            links=_links(material, article, article.meta),
         )
         screen_request(request, material.blocklist)
         streamed = await stream_text(
@@ -1352,8 +1397,9 @@ async def _finalize(run: _Run) -> JsonValue:
             publish_at, job_id = state.publish_at, state.publish_job_id
 
             def approve(doc: Article) -> Article:
+                # An auto-publish is never minor: no owner choice of an earlier approval stays.
                 publish = doc.publish.model_copy(
-                    update={"publish_at": publish_at, "auto": True, "job_id": job_id}
+                    update={"publish_at": publish_at, "auto": True, "job_id": job_id, "minor": None}
                 )
                 # A notice or veto of an earlier approval never covers this one.
                 return doc.model_copy(
@@ -1423,6 +1469,7 @@ async def _revise(run: _Run) -> JsonValue:
         title=article.meta.title,
         draft=article.markdown,
         instruction=instruction,
+        links=_links(material, article, article.meta),
     )
     screen_request(request, material.blocklist)
     await _start_write(run, article)

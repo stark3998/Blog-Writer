@@ -616,6 +616,10 @@ class CadenceSettings(SingletonDocument):
     veto_notice: WeeklyTime = Field(default_factory=lambda: WeeklyTime(day="fri", time="12:00"))
     article_publish: WeeklyTime = Field(default_factory=lambda: WeeklyTime(day="mon", time="09:00"))
     min_veto_lead_hours: int = Field(default=48, ge=24, le=168)
+    max_new_articles_per_week: int = Field(default=2, ge=1, le=7)
+    """At most this many articles go live for the first time in any rolling 7 days: the publish
+    job holds the next one (``publish_rate_limited``) unless the owner overrides it for that
+    publish. Republishes, corrections and unpublishes are never limited."""
     business_hours_start: LocalTime = "09:00"
     business_hours_end: LocalTime = "17:00"
     post_slots: list[SlotTemplate] = Field(default_factory=_default_slots, max_length=14)

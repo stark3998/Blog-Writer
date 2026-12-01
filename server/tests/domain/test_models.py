@@ -14,7 +14,10 @@ from blogwriter.domain.articles import (
     MAX_EMBEDDING_DIMENSIONS,
     MAX_ILLUSTRATION_ALT,
     MAX_ILLUSTRATIONS,
+    MAX_SEO_DESCRIPTION,
+    MAX_SEO_TITLE,
     PUBLISHED_MARKER_NAME,
+    SEO_FIELDS,
     Article,
     ArticleMeta,
     ArticleVersion,
@@ -32,6 +35,7 @@ from blogwriter.domain.articles import (
     autosave_snapshot_due,
     check_article_transition,
     has_published_marker,
+    is_plain_line,
     versions_to_prune,
 )
 from blogwriter.domain.common import (
@@ -46,6 +50,7 @@ from blogwriter.domain.common import (
 )
 from blogwriter.domain.engagement import EngagementItem, third_party_expiry
 from blogwriter.domain.ephemeral import OAuthState, SeedText
+from blogwriter.domain.hashing import article_sha256
 from blogwriter.domain.planner import Reminder, WeekPlan
 from blogwriter.domain.posts import (
     Approval,
@@ -248,6 +253,78 @@ def test_article_hash_and_writer() -> None:
     assert article.model_copy(update={"markdown": "Body!"}).compute_sha256() != first
     assert article.writer == "owner"
     assert article.model_copy(update={"status": ArticleStatus.DRAFTING}).writer == "pipeline"
+
+
+SEO_TITLE = "Microsoft Entra Agent ID: scope agent tokens per call"
+SEO_DESCRIPTION = (
+    "Microsoft Entra Agent ID scopes each agent token to one tool call, so a prompt injection "
+    "never spends a whole tenant's worth of access."
+)
+
+
+def test_search_metadata_is_left_out_of_the_content_hash() -> None:
+    plain = ArticleMeta(title="T", tags=["mcp"])
+    article = sample_document(Article, markdown="Body", meta=plain)
+    # Unset, it is not serialized at all: hashes and stored documents stay as they were.
+    assert set(plain.model_dump(by_alias=True)) & {"seoTitle", "seoDescription"} == set()
+    legacy = article_sha256(plain.model_dump(mode="json", by_alias=True), "Body")
+    assert article.compute_sha256() == legacy
+    searchable = plain.model_copy(
+        update={"seo_title": SEO_TITLE, "seo_description": SEO_DESCRIPTION}
+    )
+    assert searchable.model_dump(by_alias=True)["seoTitle"] == SEO_TITLE
+    assert searchable.content_dump() == plain.content_dump()
+    assert searchable.search_meta() == (SEO_TITLE, SEO_DESCRIPTION)
+    assert set(SEO_FIELDS) == {"seo_title", "seo_description"}
+    with_search = article.model_copy(update={"meta": searchable})
+    assert with_search.compute_sha256() == article.compute_sha256()
+    retitled = with_search.model_copy(update={"meta": searchable.model_copy(update={"title": "U"})})
+    assert retitled.compute_sha256() != article.compute_sha256()
+    stored = ArticleMeta.model_validate({"seoTitle": SEO_TITLE, "seoDescription": SEO_DESCRIPTION})
+    assert stored.search_meta() == (SEO_TITLE, SEO_DESCRIPTION)
+    assert stored.model_extra == {}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        " Leading space",
+        "Trailing space ",
+        "Two\nlines",
+        "Bell\x07",
+        "Sep\u2028x",
+        "\ufeffBOM",
+        "A <b> tag",
+    ],
+)
+def test_search_metadata_is_one_line_of_plain_text(value: str) -> None:
+    assert not is_plain_line(value)
+    with pytest.raises(ValidationError):
+        ArticleMeta(seo_title=value)
+    with pytest.raises(ValidationError):
+        ArticleMeta(seo_description=value)
+
+
+def test_search_metadata_has_hard_maxima() -> None:
+    assert ArticleMeta(seo_title="t" * MAX_SEO_TITLE).seo_title is not None
+    assert ArticleMeta(seo_description="d" * MAX_SEO_DESCRIPTION).seo_description is not None
+    assert (MAX_SEO_TITLE, MAX_SEO_DESCRIPTION) == (70, 170)
+    with pytest.raises(ValidationError):
+        ArticleMeta(seo_title="t" * (MAX_SEO_TITLE + 1))
+    with pytest.raises(ValidationError):
+        ArticleMeta(seo_description="d" * (MAX_SEO_DESCRIPTION + 1))
+    assert is_plain_line("Entra ID > Okta: a migration's first week")  # only "<" is refused
+
+
+def test_publish_state_records_the_content_modified_date() -> None:
+    state = PublishState.model_validate(
+        {"publishedAt": NOW, "contentModifiedAt": NOW, "lastPublishedAt": NOW}
+    )
+    assert state.content_modified_at == NOW
+    assert PublishState().content_modified_at is None
+    with pytest.raises(ValidationError):
+        PublishState.model_validate({"contentModifiedAt": "2026-11-26T12:00:00Z"})
 
 
 def test_version_ids_are_deterministic() -> None:

@@ -2342,6 +2342,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/articles/{article_id}/published-meta": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Patch Published Meta */
+        patch: operations["patch_published_meta_api_articles__article_id__published_meta_patch"];
+        trace?: never;
+    };
     "/api/posts": {
         parameters: {
             query?: never;
@@ -3646,8 +3663,9 @@ export interface components {
         };
         /**
          * ArticleMeta
-         * @description The frontmatter fields (dialect section 2). Optional while drafting; all but ``series``
-         *     are required to publish (:meth:`missing_for_publish`).
+         * @description The frontmatter fields (dialect section 2) plus the search metadata. Optional while
+         *     drafting; all but ``series`` and the search metadata are required to publish
+         *     (:meth:`missing_for_publish`).
          */
         ArticleMeta: {
             /** Title */
@@ -3660,10 +3678,18 @@ export interface components {
             /** Tags */
             tags?: components["schemas"]["TagSlug"][];
             series?: components["schemas"]["SeriesRef"] | null;
+            /** Seotitle */
+            seoTitle?: string | null;
+            /** Seodescription */
+            seoDescription?: string | null;
         } & Record<string, unknown>;
         /**
          * ArticleMetaIn
-         * @description The frontmatter fields as the editor sends them (all optional while drafting).
+         * @description The frontmatter fields and the search metadata as the editor sends them (all optional
+         *     while drafting). The search metadata must already be one line of plain text (the editor
+         *     checks it as the owner types); the frontmatter fields are checked on save instead
+         *     (``meta_findings``). An autosave without a search-metadata field keeps its stored value
+         *     (:meth:`unsent_search_fields`).
          */
         ArticleMetaIn: {
             /** Title */
@@ -3676,6 +3702,10 @@ export interface components {
             /** Tags */
             tags?: components["schemas"]["_ShortSlug"][];
             series?: components["schemas"]["SeriesIn"] | null;
+            /** Seotitle */
+            seoTitle?: string | null;
+            /** Seodescription */
+            seoDescription?: string | null;
         };
         /**
          * ArticleSaveIn
@@ -4230,6 +4260,8 @@ export interface components {
             articlePublish: components["schemas"]["WeeklyTime"];
             /** Minvetoleadhours */
             minVetoLeadHours: number;
+            /** Maxnewarticlesperweek */
+            maxNewArticlesPerWeek: number;
             businessHoursStart: components["schemas"]["LocalTime"];
             businessHoursEnd: components["schemas"]["LocalTime"];
             /** Postslots */
@@ -4282,6 +4314,11 @@ export interface components {
              * @default 48
              */
             minVetoLeadHours: number;
+            /**
+             * Maxnewarticlesperweek
+             * @default 2
+             */
+            maxNewArticlesPerWeek: number;
             /** @default 09:00 */
             businessHoursStart: components["schemas"]["LocalTime"];
             /** @default 17:00 */
@@ -6945,6 +6982,13 @@ export interface components {
             /** Correctionnote */
             correctionNote?: string | null;
             slug?: components["schemas"]["blogwriter__domain__base__Slug__2"] | null;
+            /** Minor */
+            minor?: boolean | null;
+            /**
+             * Overrideratelimit
+             * @default false
+             */
+            overrideRateLimit: boolean;
         };
         /**
          * PublishState
@@ -6958,6 +7002,7 @@ export interface components {
              */
             live: boolean;
             publishedAt?: components["schemas"]["Timestamp"] | null;
+            contentModifiedAt?: components["schemas"]["Timestamp"] | null;
             lastPublishedAt?: components["schemas"]["Timestamp"] | null;
             /** Lastpublishedversion */
             lastPublishedVersion?: number | null;
@@ -6972,6 +7017,8 @@ export interface components {
              * @default false
              */
             auto: boolean;
+            /** Minor */
+            minor?: boolean | null;
             /** Lastoperation */
             lastOperation?: ("publish" | "unpublish") | null;
             /** Jobid */
@@ -7021,6 +7068,37 @@ export interface components {
             blob: string;
             sha256: components["schemas"]["Sha256Hex"];
         } & Record<string, unknown>;
+        /**
+         * PublishedMetaIn
+         * @description ``PATCH /api/articles/{id}/published-meta`` (If-Match): refresh a live article's search
+         *     metadata and content-modified date in place.
+         *
+         *     Only the fields sent change. ``seoTitle`` or ``seoDescription`` set to ``null`` clears it
+         *     (readers fall back to the title and the excerpt). ``contentModifiedAt`` (ISO-8601 with an
+         *     offset) lies between the first publication and now, at second precision; it cannot be
+         *     ``null`` (send the publication time to say the content never changed).
+         */
+        PublishedMetaIn: {
+            /** Seotitle */
+            seoTitle?: string | null;
+            /** Seodescription */
+            seoDescription?: string | null;
+            /** Contentmodifiedat */
+            contentModifiedAt?: string | null;
+        };
+        /**
+         * PublishedMetaOut
+         * @description The refreshed article, the live document's new etag and what the site and IndexNow were
+         *     told.
+         */
+        PublishedMetaOut: {
+            article: components["schemas"]["Versioned_Article_"];
+            /** Documentetag */
+            documentEtag: string;
+            site: components["schemas"]["SiteRefresh"];
+            /** Indexnow */
+            indexnow: string;
+        };
         /** PushKeyView */
         PushKeyView: {
             /** Applicationserverkey */
@@ -7718,6 +7796,8 @@ export interface components {
         /** @enum {string} */
         Severity: "block" | "warn" | "info";
         Sha256Hex: string;
+        /** @enum {string} */
+        SiteRefresh: "revalidated" | "build_dispatched" | "not_configured" | "failed";
         /**
          * Slot
          * @description A post slot: local date and time in an IANA zone, plus the UTC instant (checked).
@@ -8846,6 +8926,9 @@ export interface components {
          *     ``correctionNote`` is required for a live article (a correction) and becomes a dated note
          *     on the published page. ``slug`` confirms the slug: it must equal the article's; renaming a
          *     published slug (which leaves a redirect stub at the old one) requires it.
+         *     ``overrideRateLimit`` lets this publish go out even when
+         *     ``CadenceSettings.maxNewArticlesPerWeek`` first publishes went out in the last 7 days (the
+         *     job's ``publish_rate_limited`` hold); it only matters for a first publish.
          */
         blogwriter__publish__models__ApproveIn: {
             /** Publishat */
@@ -8853,6 +8936,13 @@ export interface components {
             /** Correctionnote */
             correctionNote?: string | null;
             slug?: components["schemas"]["blogwriter__domain__base__Slug__2"] | null;
+            /** Minor */
+            minor?: boolean | null;
+            /**
+             * Overrideratelimit
+             * @default false
+             */
+            overrideRateLimit: boolean;
         };
         blogwriter__voice__models__Pillar: string;
     };
@@ -13102,6 +13192,39 @@ export interface operations {
                 headers: Record<string, unknown>;
                 content: {
                     "application/json": components["schemas"]["PublishStatusOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: Record<string, unknown>;
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    patch_published_meta_api_articles__article_id__published_meta_patch: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-Match"?: string | null;
+            };
+            path: {
+                article_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PublishedMetaIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: Record<string, unknown>;
+                content: {
+                    "application/json": components["schemas"]["PublishedMetaOut"];
                 };
             };
             /** @description Validation Error */

@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Sequence
+from typing import override
 
 import pytest
 from pydantic import JsonValue
 
-from blogwriter.db import CONTAINERS
+from blogwriter.db import CONTAINERS, Doc, Filter, MemoryStore, OrderBy
 from blogwriter.domain.articles import Article, GateName
 from blogwriter.domain.docstore import read_doc, read_singleton
 from blogwriter.domain.jobflow import enqueue_once, wait_for_child
@@ -24,7 +26,7 @@ from blogwriter.domain.jobtypes import (
 )
 from blogwriter.domain.ports import services_installed
 from blogwriter.domain.settings import StandardsCatalog
-from blogwriter.domain.testing import FakeServices
+from blogwriter.domain.testing import FakeServices, make_services
 from blogwriter.gates import register_jobs
 from blogwriter.gates.jobs import GATES_RUN_STEPS, STALE_EVENT
 from blogwriter.gates.settings import gates_settings
@@ -37,7 +39,7 @@ from blogwriter.gates.testing import (
     script_passing_ai,
 )
 from blogwriter.jobs import Job, JobRegistry, JobRunner, Step, StepContext
-from blogwriter.jobs.testing import eventually, fast_settings
+from blogwriter.jobs.testing import DelegatingStore, eventually, fast_settings
 
 
 def registry() -> JobRegistry:
@@ -111,6 +113,50 @@ async def test_a_clean_run_saves_a_complete_report(caplog: pytest.LogCaptureFixt
         for doc in await w.services.store.find(container, []):
             assert fingerprint not in json.dumps(doc.body), container
     assert fingerprint not in caplog.text
+
+
+class SiteReads(DelegatingStore):
+    """Counts the queries of the site's documents (``published-blogs``)."""
+
+    reads = 0
+
+    @override
+    async def find(
+        self,
+        container: str,
+        filters: Sequence[Filter] = (),
+        *,
+        order_by: OrderBy | None = None,
+        limit: int | None = None,
+        partition_key: str | None = None,
+        fields: Sequence[str] | None = None,
+    ) -> list[Doc]:
+        if container == "published-blogs":
+            self.reads += 1
+            assert fields is not None  # listing fields only, never a whole document
+            assert "htmlContent" not in fields
+            assert "mdxContent" not in fields
+        return await super().find(
+            container,
+            filters,
+            order_by=order_by,
+            limit=limit,
+            partition_key=partition_key,
+            fields=fields,
+        )
+
+
+async def test_only_the_deterministic_step_reads_the_site() -> None:
+    """Gate 4's overlap and the links of gates 5 and 7 need the live articles; the model steps
+    (fact check, originality, rubric) read their inputs without them."""
+    spy = SiteReads(MemoryStore())
+    w = await gate_world(services=make_services(store=spy))
+    assert w.services.ai is not None
+    script_passing_ai(w.services.ai, story_id=w.story.id)
+    job = await enqueue_run(w)
+    done = await run_job(w.services, job.id)
+    assert done.status == "succeeded", done.error
+    assert spy.reads == 2  # one step: the overlap's live articles and the live slugs
 
 
 async def test_a_blocklisted_article_stops_after_the_deterministic_step() -> None:

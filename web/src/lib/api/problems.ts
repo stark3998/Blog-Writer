@@ -40,6 +40,7 @@ export const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
   unsupported_media_type: 'That file type isn’t supported.',
   validation_failed: 'Some of what you entered needs a fix.',
   confidential_text: 'Some text matches the blocklist. Rephrase it and try again.',
+  forbidden_topic: 'The search title or description touches a topic your employer policy forbids. Change it, or run the gates and override Confidentiality with a reason.',
   invalid_cursor: 'The list changed while you were paging. Reload it.',
   if_match_required: 'The save was sent without a version. Reload and try again.',
   internal_error: 'The server had a problem. Try again in a moment.',

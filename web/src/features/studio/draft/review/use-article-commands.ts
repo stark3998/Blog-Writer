@@ -7,7 +7,7 @@ import { useAppData } from '@/lib/app-data';
 import { queryKeys } from '@/lib/query/keys';
 
 import { draftKeys } from '../api/queries';
-import type { ApproveIn, ArticleStatus, StartFrom, VersionedArticle } from '../model/types';
+import type { ApproveIn, ArticleStatus, PublishNowIn, StartFrom, VersionedArticle } from '../model/types';
 
 /**
  * The article's actions (contract W-A7, W-A8, W-B1, W-B2, W-B4), each run the same way: save
@@ -30,7 +30,7 @@ export interface ArticleCommands {
   readonly cancelPipeline: () => Promise<void>;
   readonly revise: (instruction: string) => Promise<string>;
   readonly approve: (body: ApproveIn) => Promise<string>;
-  readonly publishNow: (body: { correctionNote?: string | null; slug?: string | null }) => Promise<string>;
+  readonly publishNow: (body: PublishNowIn) => Promise<string>;
   readonly unpublish: () => Promise<string>;
   readonly veto: () => Promise<void>;
   readonly attestClearance: (statement: string | undefined) => Promise<void>;

@@ -41,7 +41,7 @@ import { ManuscriptFacts, ManuscriptPillar, threadClass } from './manuscript';
 import { droppedSentence, heroOf, largeImagesInBody } from './model/illustrations';
 import { metaForSave, metaKey } from './model/meta';
 import { locateSpan } from './model/spans';
-import { articleActions, lastErrorMessage, readOnlyReason, writerOf } from './model/status';
+import { articleActions, heldMessage, lastErrorMessage, readOnlyReason, writerOf } from './model/status';
 import type { Finding, VersionedArticle } from './model/types';
 import { DetailsPanel } from './panels/details-panel';
 import { GatesPanel } from './panels/gates-panel';
@@ -294,7 +294,7 @@ export function DraftWorkspace({ articleId, data, refetch }: DraftWorkspaceProps
 
   const pillarList = pillars.data?.item.pillars ?? [];
   const pack = (formats.data?.item.packs ?? []).find((candidate) => candidate.id === article.meta?.format);
-  const lastError = article.status === 'needs_attention' ? lastErrorMessage(article.lastError) : undefined;
+  const lastError = article.status === 'needs_attention' ? lastErrorMessage(article.lastError) : heldMessage(article);
   const emptyArticle = article.markdown.trim() === '';
   const showPlannedEmpty = article.status === 'planned' && emptyArticle && !writing && !session.dirty;
   const showPipelineEmpty = writer === 'pipeline' && emptyArticle && !live;

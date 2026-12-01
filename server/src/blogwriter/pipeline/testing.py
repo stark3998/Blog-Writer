@@ -340,6 +340,11 @@ def outline_reply(
     return OutlineOut(
         title="Scope agent tokens per tool call, not per agent",
         excerpt="Why a shared service principal turns one prompt injection into a tenant incident.",
+        seo_title="Entra Agent ID: scope agent tokens per tool call",
+        seo_description=(
+            "Microsoft Entra Agent ID scopes each agent token to a single tool call, so one "
+            "prompt injection never spends a shared principal."
+        ),
         slug="scope-agent-tokens-per-tool-call",
         tags=["agents", "Entra ID", "least privilege"],
         thesis="Agent tokens belong to the tool call, not to the agent.",

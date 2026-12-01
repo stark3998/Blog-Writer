@@ -85,7 +85,20 @@ interface Sent {
   readonly metaKey: string;
 }
 
-const META_FIELDS: readonly MetaField[] = ['title', 'slug', 'excerpt', 'pillar', 'format', 'tags', 'series.id', 'series.title', 'series.part', 'series.total'];
+const META_FIELDS: readonly MetaField[] = [
+  'title',
+  'slug',
+  'excerpt',
+  'pillar',
+  'format',
+  'tags',
+  'series.id',
+  'series.title',
+  'series.part',
+  'series.total',
+  'seoTitle',
+  'seoDescription',
+];
 
 /** `validation_failed` paths (`meta.title`, `meta.series.part`, `meta.tags.2`) as detail fields. */
 export function metaFieldErrors(fields: Readonly<Record<string, string>>): MetaErrors {

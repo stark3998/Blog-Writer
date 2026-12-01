@@ -189,7 +189,7 @@ async def _deterministic(ctx: StepContext) -> JsonValue:
     if article.compute_sha256() != run.content_sha256:
         return {"stale": True}
     now = services.clock.now()
-    inputs = await load_inputs(services.store, article, now=to_iso(now))
+    inputs = await load_inputs(services.store, article, now=to_iso(now), site=True)
     checks = await asyncio.to_thread(
         deterministic_checks,
         article,
@@ -243,6 +243,8 @@ async def _confidentiality(ctx: StepContext) -> JsonValue:
 
 
 async def _inputs(services: Services, article: Article) -> GateInputs:
+    """What a model step reads (never the site's documents: only the deterministic step uses
+    them)."""
     return await load_inputs(services.store, article, now=to_iso(services.clock.now()))
 
 

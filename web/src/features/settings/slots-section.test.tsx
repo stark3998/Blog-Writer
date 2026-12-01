@@ -64,6 +64,24 @@ describe('Settings > Slots', () => {
     });
   });
 
+  it('saves the limit of new articles in any 7 days', async () => {
+    let body: unknown;
+    serveSettings(
+      http.put(apiUrl('/api/kb/cadence'), async ({ request }) => {
+        body = await request.json();
+        return HttpResponse.json({ ...cadence(), etag: '"cadence-2"' });
+      }),
+    );
+    const { user } = await open();
+    const limit = screen.getByLabelText(/New articles in any 7 days, at most/);
+    expect(limit).toHaveValue(2);
+    fireEvent.change(limit, { target: { value: '3' } });
+    await user.click(screen.getByRole('button', { name: 'Save the cadence' }));
+    await waitFor(() => {
+      expect((body as { maxNewArticlesPerWeek: number }).maxNewArticlesPerWeek).toBe(3);
+    });
+  });
+
   it('stops a second slot on a busy day before sending, and focuses it', async () => {
     let calls = 0;
     serveSettings(

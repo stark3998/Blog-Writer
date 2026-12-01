@@ -152,6 +152,7 @@ export function cadenceSettings(overrides: Partial<Schemas['CadenceSettings']> =
     vetoNotice: { day: 'fri', time: '12:00' },
     articlePublish: { day: 'mon', time: '09:00' },
     minVetoLeadHours: 48,
+    maxNewArticlesPerWeek: 2,
     businessHoursStart: '09:00',
     businessHoursEnd: '17:00',
     postSlots: [

@@ -1,5 +1,6 @@
 """What a pipeline step reads and sends: the settings, the article's subject, the drafting
-material, the blocklist screen in front of every model call, and the model calls themselves.
+material (with the site's live articles, for internal links), the blocklist screen in front of
+every model call, and the model calls themselves.
 
 Every model call here is ``Sensitivity.ANONYMIZED`` and tool-free, so :func:`load_material`
 requires the employer's AI-use confirmation first (``domain.confidentiality.require_ai_use``)
@@ -59,6 +60,7 @@ from blogwriter.domain.voice import StyleGuide
 from blogwriter.jobs import JobFailed, StepContext
 from blogwriter.notify.payload import NotificationPayload
 from blogwriter.pipeline.text import chunks, clip
+from blogwriter.publish.links import LiveArticle, live_articles
 from blogwriter.stories import StoryBank, load_bank
 from blogwriter.voice import load_active_guide
 
@@ -168,7 +170,9 @@ async def resolve_subject(store: Store, article: Article, *, now: str) -> Subjec
 @dataclass(frozen=True, slots=True)
 class Material:
     """Everything a drafting call reads. ``bank`` is the usable stories and POVs (pillar first)
-    or the subset a plan selected; ``interview`` is set only when it has confirmed answers."""
+    or the subset a plan selected; ``interview`` is set only when it has confirmed answers;
+    ``live`` is the site's live articles, newest first (the internal link targets come from
+    them, :mod:`blogwriter.pipeline.links`, and links to the site's articles must name one)."""
 
     guide: StyleGuide
     brief: Brief | None
@@ -178,6 +182,11 @@ class Material:
     interview: Interview | None
     blocklist: Blocklist
     policy: EmployerPolicy
+    live: tuple[LiveArticle, ...] = ()
+
+    @property
+    def live_slugs(self) -> frozenset[str]:
+        return frozenset(article.slug for article in self.live)
 
     def require_brief(self) -> Brief:
         if self.brief is None:
@@ -231,6 +240,7 @@ async def load_material(services: Services, article: Article, *, now: datetime) 
         interview.status is not InterviewStatus.ANSWERED or not interview.answers
     ):
         interview = None
+    live = await live_articles(store, now=now)
     return Material(
         guide=guide,
         brief=brief,
@@ -240,6 +250,7 @@ async def load_material(services: Services, article: Article, *, now: datetime) 
         interview=interview,
         blocklist=blocklist,
         policy=policy,
+        live=tuple(live),
     )
 
 

@@ -69,6 +69,69 @@ describe('DraftTab: autosave', () => {
     expect(draft.saves.at(-1)?.body.meta.slug).toBe('agent-identity-in-practice');
   });
 
+  it('saves the search title and description with live character counts', async () => {
+    const { draft, user } = await openEditable({ meta: { ...articleFixture().meta, seoDescription: 'Saved snippet.' } });
+    const notes = screen.getByRole('complementary', { name: 'Review notes' });
+    await user.click(within(notes).getByRole('tab', { name: 'Details' }));
+    const searchTitle = await screen.findByLabelText('Search title');
+    expect(searchTitle).toHaveAccessibleDescription(/0 of 60 characters\.$/);
+    const searchDescription = screen.getByLabelText('Search description');
+    expect(searchDescription).toHaveValue('Saved snippet.');
+    expect(searchDescription).toHaveAccessibleDescription(/14 characters, 120–160 read best\.$/);
+    await user.type(searchTitle, 'Entra Agent ID: scope agent tokens');
+    expect(searchTitle).toHaveAccessibleDescription(/34 of 60 characters\.$/);
+    await waitFor(() => {
+      expect(draft.saves.at(-1)?.body.meta.seoTitle).toBe('Entra Agent ID: scope agent tokens');
+    });
+    expect(draft.saves.at(-1)?.body.meta.seoDescription).toBe('Saved snippet.');
+    // A value the server refuses is flagged as you type and never sent.
+    fireEvent.change(searchDescription, { target: { value: 'Two\nlines' } });
+    expect(await screen.findByText('Keep it on one line.')).toBeInTheDocument();
+    await user.type(searchTitle, '!');
+    await waitFor(() => {
+      expect(draft.saves.at(-1)?.body.meta.seoTitle).toBe('Entra Agent ID: scope agent tokens!');
+    });
+    expect(draft.saves.at(-1)?.body.meta.seoDescription).toBe('Saved snippet.');
+  });
+
+  it('flags what the server refuses in a search field before saving: hidden characters too', async () => {
+    const { draft, user } = await openEditable();
+    const notes = screen.getByRole('complementary', { name: 'Review notes' });
+    await user.click(within(notes).getByRole('tab', { name: 'Details' }));
+    const searchTitle = await screen.findByLabelText('Search title');
+    // A byte-order mark the server's plain-text rule refuses (an emoji is fine).
+    fireEvent.change(searchTitle, { target: { value: 'Entra Agent ID\u{FEFF}: scope tokens' } });
+    expect(await screen.findByText(/^Remove the hidden character/)).toBeInTheDocument();
+    expect(searchTitle).toHaveAttribute('aria-invalid', 'true');
+    fireEvent.change(searchTitle, { target: { value: 'Entra Agent ID \u{1F510} scope tokens' } });
+    await waitFor(() => {
+      expect(draft.saves.at(-1)?.body.meta.seoTitle).toBe('Entra Agent ID \u{1F510} scope tokens');
+    });
+    expect(screen.queryByText(/^Remove the hidden character/)).not.toBeInTheDocument();
+    // The refused value never reached the server, so no save was refused for it.
+    expect(draft.saves.some((save) => save.body.meta.seoTitle?.includes('\u{FEFF}'))).toBe(false);
+    expect(screen.queryByText(/check the details/i)).not.toBeInTheDocument();
+  });
+
+  it('shows the server’s refusal of a search field on that field', async () => {
+    const { user } = await openEditable();
+    const message = 'Value error, must be one line of plain text';
+    server.use(
+      http.put(apiUrl(`/api/articles/${ARTICLE_ID}`), () =>
+        problemResponse(422, 'validation_failed', {
+          errors: [{ loc: ['body', 'meta', 'seoTitle'], msg: message, type: 'value_error' }],
+        }),
+      ),
+    );
+    const notes = screen.getByRole('complementary', { name: 'Review notes' });
+    await user.click(within(notes).getByRole('tab', { name: 'Details' }));
+    const searchTitle = await screen.findByLabelText('Search title');
+    await user.type(searchTitle, 'Entra Agent ID: scope agent tokens');
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(searchTitle).toHaveAttribute('aria-invalid', 'true');
+    expect(searchTitle).toHaveAccessibleDescription(/Value error, must be one line of plain text/);
+  });
+
   it('opens the conflict dialog on a 412 and keeps the owner’s version on request', async () => {
     const { draft, editor, user } = await openEditable();
     // Another tab saves version 8 first.

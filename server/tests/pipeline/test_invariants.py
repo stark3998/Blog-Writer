@@ -124,6 +124,30 @@ def test_draft_and_revise_prompts_keep_the_truth_rules() -> None:
         assert "[^src-id]" in text
 
 
+@pytest.mark.parametrize("name", [DRAFT, REVISE])
+def test_draft_and_revise_prompts_link_only_listed_site_articles(name: str) -> None:
+    text = " ".join(load_prompt(name).text.split()).lower()
+    for rule in (
+        "<site_links>",
+        "2 to 5",
+        "at most one link to a",
+        "genuinely",
+        '"here"',
+        "exactly",
+        "never invent, shorten or alter one",
+        "a link is never a citation",
+        '"further reading"',
+    ):
+        assert rule in text, rule
+
+
+def test_the_drafter_still_links_nothing_else() -> None:
+    text = " ".join(load_prompt(DRAFT).text.split())
+    assert "Never cite or link anything that is not in the brief" in text
+    assert "inline links to anything the brief does not cite" in text
+    assert "never link a page of the author's site that is not listed" in text
+
+
 def _imports(path: Path) -> set[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"))
     names: set[str] = set()

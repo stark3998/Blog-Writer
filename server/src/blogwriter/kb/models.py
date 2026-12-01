@@ -138,6 +138,7 @@ class CadenceIn(ApiModel):
     veto_notice: WeeklyTime
     article_publish: WeeklyTime
     min_veto_lead_hours: int
+    max_new_articles_per_week: int
     business_hours_start: LocalTime
     business_hours_end: LocalTime
     post_slots: list[SlotTemplate] = Field(max_length=14)

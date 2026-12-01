@@ -6,6 +6,11 @@ import type { ArticleMeta, ArticleMetaIn } from './types';
  * The article details (frontmatter, dialect section 2) as the owner edits them: strings in form
  * fields, checked here with the dialect's rules so a bad value never stops the text from saving.
  * A field that does not pass keeps its last saved value in the save until it is fixed.
+ *
+ * The search title and description (`seoTitle`, `seoDescription`) ride along: what search results
+ * show instead of the title and the excerpt. They are not in the frontmatter and not in the
+ * content hash (editing them never makes the gates stale); plain text with hard limits here, and
+ * the lint warns outside the lengths that read best (`SEO_TITLE_TARGET`, `SEO_DESCRIPTION_RANGE`).
  */
 
 export interface SeriesDraft {
@@ -25,15 +30,43 @@ export interface MetaDraft {
   readonly tags: string;
   /** `null` when the article is not part of a series. */
   readonly series: SeriesDraft | null;
+  /** The search result title (`''`: none, search results show the title). */
+  readonly seoTitle: string;
+  /** The search result snippet (`''`: none, search results show the excerpt). */
+  readonly seoDescription: string;
 }
 
-export type MetaField = 'title' | 'slug' | 'excerpt' | 'pillar' | 'format' | 'tags' | 'series.id' | 'series.title' | 'series.part' | 'series.total';
+export type MetaField =
+  | 'title'
+  | 'slug'
+  | 'excerpt'
+  | 'pillar'
+  | 'format'
+  | 'tags'
+  | 'series.id'
+  | 'series.title'
+  | 'series.part'
+  | 'series.total'
+  | 'seoTitle'
+  | 'seoDescription';
 
 export type MetaErrors = Partial<Record<MetaField, string>>;
 
 /** Pillar and format ids are short slugs on the server (`_ShortSlug`, 40 characters). */
 const SHORT_SLUG_MAX = 40;
 const SERIES_PART_MAX = 9999;
+
+/** The server's hard limits on the search fields (`MAX_SEO_TITLE`, `MAX_SEO_DESCRIPTION`). */
+export const SEO_TITLE_MAX = 70;
+export const SEO_DESCRIPTION_MAX = 170;
+/** The lengths that read best in search results (the lint warns outside them). */
+export const SEO_TITLE_TARGET = 60;
+export const SEO_DESCRIPTION_RANGE: readonly [number, number] = [120, 160];
+
+/** Characters as the server counts them: code points, not UTF-16 units. */
+export function charCount(value: string): number {
+  return Array.from(value).length;
+}
 
 export const EMPTY_META_DRAFT: MetaDraft = {
   title: '',
@@ -43,6 +76,8 @@ export const EMPTY_META_DRAFT: MetaDraft = {
   format: '',
   tags: '',
   series: null,
+  seoTitle: '',
+  seoDescription: '',
 };
 
 export function draftFromMeta(meta: ArticleMeta | undefined): MetaDraft {
@@ -63,6 +98,8 @@ export function draftFromMeta(meta: ArticleMeta | undefined): MetaDraft {
           total: series.total === null || series.total === undefined ? '' : String(series.total),
         }
       : null,
+    seoTitle: meta.seoTitle ?? '',
+    seoDescription: meta.seoDescription ?? '',
   };
 }
 
@@ -77,12 +114,27 @@ export function parseTags(value: string): string[] {
 // eslint-disable-next-line no-control-regex -- the dialect forbids control characters in plain-text fields.
 const CONTROL_OR_BREAK = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 
-function plainTextError(value: string, max: number): string | undefined {
+/**
+ * What else the server refuses in the search fields (`domain.articles.is_plain_line`, which the
+ * published `seo` takes as is): a byte-order mark, the non-characters U+FFFE and U+FFFF, and a lone
+ * surrogate (a broken emoji). With the `u` flag a whole surrogate pair, an emoji, is one code point
+ * outside the range.
+ */
+const HIDDEN_CHARACTER = /[\u{FEFF}\u{FFFE}\u{FFFF}\u{D800}-\u{DFFF}]/u;
+
+/** A search field's error: plain text on one line (`plainTextError`) without hidden characters. */
+function searchTextError(value: string, max: number): string | undefined {
+  const error = plainTextError(value, max, charCount);
+  if (error !== undefined || !HIDDEN_CHARACTER.test(value)) return error;
+  return 'Remove the hidden character (a byte-order mark or a broken emoji): retype the text around it.';
+}
+
+function plainTextError(value: string, max: number, length: (text: string) => number = (text) => text.length): string | undefined {
   if (value === '') return undefined;
   if (value !== value.trim()) return 'Remove the spaces at the start or end.';
   if (value.includes('<')) return 'Plain text only: remove the “<”.';
   if (CONTROL_OR_BREAK.test(value)) return 'Keep it on one line.';
-  if (value.length > max) return `Use at most ${max} characters.`;
+  if (length(value) > max) return `Use at most ${max} characters.`;
   return undefined;
 }
 
@@ -112,6 +164,8 @@ export function validateMetaDraft(draft: MetaDraft): MetaErrors {
   set('slug', slugError(draft.slug, FRONTMATTER_LIMITS.slug));
   set('pillar', slugError(draft.pillar, SHORT_SLUG_MAX));
   set('format', slugError(draft.format, SHORT_SLUG_MAX));
+  set('seoTitle', searchTextError(draft.seoTitle, SEO_TITLE_MAX));
+  set('seoDescription', searchTextError(draft.seoDescription, SEO_DESCRIPTION_MAX));
 
   const tags = parseTags(draft.tags);
   if (tags.length > FRONTMATTER_LIMITS.tags) {
@@ -146,7 +200,7 @@ function seriesErrors(errors: MetaErrors): boolean {
  * the text keeps saving while a detail is being fixed.
  */
 export function metaForSave(draft: MetaDraft, errors: MetaErrors, saved: ArticleMeta | undefined): ArticleMetaIn {
-  const text = (field: 'title' | 'excerpt' | 'slug' | 'pillar' | 'format'): string | null => {
+  const text = (field: 'title' | 'excerpt' | 'slug' | 'pillar' | 'format' | 'seoTitle' | 'seoDescription'): string | null => {
     if (errors[field]) return saved?.[field] ?? null;
     const value = draft[field];
     return value === '' ? null : value;
@@ -168,6 +222,8 @@ export function metaForSave(draft: MetaDraft, errors: MetaErrors, saved: Article
     format: text('format'),
     tags,
     series,
+    seoTitle: text('seoTitle'),
+    seoDescription: text('seoDescription'),
   };
 }
 
@@ -181,6 +237,8 @@ export function metaKey(meta: ArticleMetaIn): string {
     meta.format ?? null,
     meta.tags ?? [],
     meta.series ? [meta.series.id, meta.series.title, meta.series.part, meta.series.total ?? null] : null,
+    meta.seoTitle ?? null,
+    meta.seoDescription ?? null,
   ]);
 }
 

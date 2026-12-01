@@ -11,11 +11,14 @@ import { Textarea } from '@/components/ui/textarea';
 
 import { ApprovalMedia } from '../images/approval-media';
 import { fromLocalInput, toLocalInput } from '../model/format';
+import { heldByRateLimit } from '../model/status';
 import type { Article, GatesView } from '../model/types';
 
 import { ActionProblem } from './action-problem';
+import { MinorFix } from './minor-fix';
 import { useReturnFocus } from './return-focus';
 import { Preflight, preflight } from './preflight';
+import { RateLimitOverride } from './rate-limit-override';
 
 const CORRECTION_MAX = 1000;
 
@@ -23,6 +26,10 @@ export interface ApproveRequest {
   readonly publishAt?: string;
   readonly correctionNote?: string;
   readonly slug?: string;
+  /** A minor correction (a credit, a link, a typo): the page keeps its updated date. */
+  readonly minor: boolean;
+  /** Publish it even past the limit of new articles in 7 days (only after that limit held it). */
+  readonly overrideRateLimit: boolean;
 }
 
 export interface ApproveDialogProps {
@@ -45,7 +52,9 @@ export function ApproveDialog({ open, onOpenChange, article, gates, onApprove, r
   const [when, setWhen] = useState<'slot' | 'time'>('slot');
   const [time, setTime] = useState('');
   const [note, setNote] = useState('');
+  const [minor, setMinor] = useState(false);
   const [moveConfirmed, setMoveConfirmed] = useState(false);
+  const [overrideLimit, setOverrideLimit] = useState(false);
   const [errors, setErrors] = useState<{ time?: string; note?: string; move?: string }>({});
   const [problem, setProblem] = useState<unknown>();
   const [pending, setPending] = useState(false);
@@ -54,6 +63,7 @@ export function ApproveDialog({ open, onOpenChange, article, gates, onApprove, r
   const publishedSlug = article.publish?.slug ?? null;
   const slug = article.meta?.slug ?? null;
   const renamed = publishedSlug !== null && slug !== null && slug !== publishedSlug;
+  const rateLimited = heldByRateLimit(article);
   const items = preflight(article, gates);
   const blocked = items.some((item) => !item.ok);
 
@@ -61,7 +71,9 @@ export function ApproveDialog({ open, onOpenChange, article, gates, onApprove, r
     setWhen('slot');
     setTime('');
     setNote('');
+    setMinor(false);
     setMoveConfirmed(false);
+    setOverrideLimit(false);
     setErrors({});
     setProblem(undefined);
   };
@@ -83,6 +95,8 @@ export function ApproveDialog({ open, onOpenChange, article, gates, onApprove, r
         ...(publishAt ? { publishAt } : {}),
         ...(live ? { correctionNote: note.trim() } : {}),
         ...(renamed && slug ? { slug } : {}),
+        minor: live && minor,
+        overrideRateLimit: rateLimited && overrideLimit,
       });
       reset();
       onOpenChange(false);
@@ -163,6 +177,7 @@ export function ApproveDialog({ open, onOpenChange, article, gates, onApprove, r
               />
             </Field>
           ) : null}
+          {live ? <MinorFix checked={minor} onCheckedChange={setMinor} /> : null}
           {renamed ? (
             <Field
               orientation="horizontal"
@@ -178,6 +193,7 @@ export function ApproveDialog({ open, onOpenChange, article, gates, onApprove, r
               />
             </Field>
           ) : null}
+          {rateLimited ? <RateLimitOverride checked={overrideLimit} onCheckedChange={setOverrideLimit} /> : null}
           {problem ? <ActionProblem error={problem} title="Couldn’t approve it." /> : null}
           <DialogFooter>
             <Button

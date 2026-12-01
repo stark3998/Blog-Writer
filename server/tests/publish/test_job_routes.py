@@ -247,6 +247,32 @@ async def test_publish_now_from_review_approves_and_counts_once(
     assert len(autonomy.calibration.events) == 1
 
 
+async def test_a_minor_publish_rides_on_the_job_input(
+    harness: PublishHarness, client: httpx.AsyncClient
+) -> None:
+    store = harness.services.store
+    article = await seed_article(harness.services)
+    plain = await approve(client, store, article.id)
+    assert plain.status_code == 200, plain.text
+    scheduled = await harness.job(plain.json()["jobId"])
+    assert isinstance(scheduled.input, dict)
+    assert "minor" not in scheduled.input  # left out when false
+    etag = await etag_of(store, article.id)
+    minor = await client.post(
+        f"/api/articles/{article.id}/publish-now", json={"minor": True}, headers=owner_headers(etag)
+    )
+    assert minor.status_code == 200, minor.text
+    job = await harness.job(minor.json()["jobId"])
+    assert isinstance(job.input, dict)
+    assert job.input["minor"] is True
+    refused = await client.post(
+        f"/api/articles/{article.id}/publish-now",
+        json={"minor": "maybe"},
+        headers=owner_headers(await etag_of(store, article.id)),
+    )
+    assert refused.status_code == 422
+
+
 async def test_enqueue_failure_reverts_the_approval(
     harness: PublishHarness, client: httpx.AsyncClient
 ) -> None:

@@ -1,7 +1,9 @@
 """The published-blogs v2 documents the publish job writes (``contracts/published-blogs.v2``).
 
 - :func:`build_published_document`: a ``status: published`` document from an article, its
-  rendered HTML and its assets.
+  rendered HTML and its assets (with ``contentModifiedAt`` and, when the article has search
+  metadata, ``seo``).
+- :func:`search_meta_block`: the ``seo`` object of an article's search metadata.
 - :func:`redirect_stub`: what a renamed slug's old id becomes (``status: redirect``).
 - :func:`tombstone`: what an unpublished slug becomes (``status: unpublished``; the slug stays
   reserved and nothing stale stays readable).
@@ -27,7 +29,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Final
 
-from blogwriter.domain.articles import Article, Correction, PublishedAsset
+from blogwriter.domain.articles import Article, ArticleMeta, Correction, PublishedAsset
 from blogwriter.domain.base import parse_iso
 from blogwriter.domain.common import Citation as SourceCitation
 from blogwriter.publish.contract import MEDIA_PREFIX, SCHEMA_VERSION
@@ -43,9 +45,11 @@ __all__ = [
     "disclaimer_html",
     "image_sources",
     "is_og_asset",
+    "modified_instant",
     "plain_line",
     "published_path",
     "redirect_stub",
+    "search_meta_block",
     "swap_image_sources",
     "tombstone",
 ]
@@ -200,6 +204,25 @@ def _corrections(corrections: Sequence[Correction]) -> list[dict[str, object]]:
     return out
 
 
+def search_meta_block(meta: ArticleMeta) -> dict[str, object] | None:
+    """The published ``seo`` object (``metaTitle``, ``metaDescription``) of ``meta``'s search
+    metadata, or ``None`` when it has none (the contract wants at least one property)."""
+    block: dict[str, object] = {}
+    if meta.seo_title is not None:
+        block["metaTitle"] = meta.seo_title
+    if meta.seo_description is not None:
+        block["metaDescription"] = meta.seo_description
+    return block or None
+
+
+def modified_instant(moment: datetime | str | None, *, published_at: str, updated_at: str) -> str:
+    """``contentModifiedAt`` in the contract's format: ``moment`` (a datetime or a domain
+    timestamp; ``None`` when unknown means ``publishedAt``) kept between ``publishedAt`` and
+    ``updatedAt`` (both already contract-formatted)."""
+    value = contract_time(moment) if moment is not None else published_at
+    return min(max(value, published_at), updated_at)
+
+
 def build_published_document(
     article: Article,
     rendered: RenderedArticle,
@@ -212,6 +235,7 @@ def build_published_document(
     markdown: str | None = None,
     corrections: Sequence[Correction] | None = None,
     disclaimer: str | None = None,
+    content_modified_at: datetime | str | None = None,
 ) -> dict[str, object]:
     """A ``status: published`` document for ``article`` (validate it before the upsert).
 
@@ -224,6 +248,10 @@ def build_published_document(
     time) and ``updatedAt`` is ``now``; ``canonicalUrl`` is ``<site_origin>/blog/<slug>``.
     ``disclaimer`` (the employer policy's article footer) ends ``htmlContent``
     (:func:`disclaimer_html`), so the live page carries what the preview shows.
+    ``content_modified_at`` (``publish.state.content_modified_at``; default the article's
+    ``publish.contentModifiedAt``) becomes ``contentModifiedAt``, never before ``publishedAt``
+    nor after ``updatedAt``, and ``publishedAt`` when unknown. The search metadata becomes
+    ``seo`` (:func:`search_meta_block`), left out when the article has none.
     """
     meta = article.meta
     slug = meta.slug
@@ -237,6 +265,12 @@ def build_published_document(
     first = article.publish.published_at
     published_at = contract_time(first) if first is not None else contract_time(now)
     updated_at = max(contract_time(now), published_at)
+    recorded = article.publish.content_modified_at
+    modified = modified_instant(
+        content_modified_at if content_modified_at is not None else recorded,
+        published_at=published_at,
+        updated_at=updated_at,
+    )
     image = hero or PublishedImage(og_asset.path, OG_WIDTH, OG_HEIGHT, meta.title)
     doc: dict[str, object] = {
         "id": slug,
@@ -253,6 +287,7 @@ def build_published_document(
         {
             "publishedAt": published_at,
             "updatedAt": updated_at,
+            "contentModifiedAt": modified,
             "date": published_at[:10],
             "tags": list(meta.tags),
             "pillar": meta.pillar,
@@ -291,6 +326,9 @@ def build_published_document(
     doc["citations"] = _citations(rendered, sources or {})
     doc["corrections"] = _corrections(article.corrections if corrections is None else corrections)
     doc["canonicalUrl"] = f"{site_origin.rstrip('/')}/blog/{slug}"
+    seo = search_meta_block(meta)
+    if seo is not None:
+        doc["seo"] = seo
     return doc
 
 

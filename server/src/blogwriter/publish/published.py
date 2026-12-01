@@ -6,19 +6,23 @@ is validated with ``contract.validate_published_doc`` (in a worker thread) befor
 a document with any contract error is never written (:class:`ContractViolation`). A missing or
 malformed contract (``ContractUnavailableError``) stops the write too.
 
-Only the publish job writes here (contract section 1.3).
+Only the publish job writes here (contract section 1.3), plus the owner's in-place refresh of
+a live document's search metadata and content-modified date (:mod:`.metadata`), which goes
+through :func:`update_published`: a compare-and-swap on the document's etag, validated first.
 """
 
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Any, Final, Literal
 
 from blogwriter.core.logging import register_log_fields
-from blogwriter.db import Doc, InvalidRequest, NotFound, Store
+from blogwriter.db import Doc, InvalidRequest, NotFound, PreconditionFailed, Store
+from blogwriter.domain.docstore import DEFAULT_CAS_ATTEMPTS
 from blogwriter.publish.contract import ContractError, validate_published_doc
 
 __all__ = [
@@ -27,6 +31,7 @@ __all__ = [
     "ContractViolation",
     "PublishedContainer",
     "read_published",
+    "update_published",
     "validate_document",
     "write_published",
 ]
@@ -94,3 +99,35 @@ async def write_published(
     if mode == "create":
         return await store.create(container, body)
     return await store.upsert(container, body)
+
+
+async def update_published(
+    store: Store,
+    container: PublishedContainer,
+    slug: str,
+    mutate: Callable[[dict[str, Any]], dict[str, Any] | None],
+    *,
+    now: datetime,
+    attempts: int = DEFAULT_CAS_ATTEMPTS,
+) -> Doc:
+    """Read the document under ``slug``, ``mutate`` a copy, validate it and replace it with
+    If-Match; retry on 412 up to ``attempts`` times (``domain.docstore.update_doc`` for these
+    documents).
+
+    ``mutate`` returns the new body, or ``None`` to leave the document as it is (the current one
+    is returned); it may raise, and nothing is written then. ``NotFound`` when there is no
+    document, :class:`ContractViolation` (nothing written) when the result breaks the contract.
+    """
+    if attempts < 1:
+        raise ValueError("attempts must be at least 1")
+    for _ in range(attempts):
+        current = await store.read(container, slug)
+        changed = mutate(copy.deepcopy(current.body))
+        if changed is None:
+            return current
+        await validate_document(changed, now=now)
+        try:
+            return await store.replace(container, changed, if_match=current.etag)
+        except PreconditionFailed:
+            continue
+    raise PreconditionFailed(f"update {container}/{slug}: lost {attempts} CAS rounds")

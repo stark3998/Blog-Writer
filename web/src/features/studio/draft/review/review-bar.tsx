@@ -28,10 +28,12 @@ import { Textarea } from '@/components/ui/textarea';
 import { toastError, toastSuccess } from '@/lib/api/toast';
 
 import { formatDateTime } from '../model/format';
-import type { ArticleActions } from '../model/status';
+import { heldByRateLimit, type ArticleActions } from '../model/status';
 import type { Article } from '../model/types';
 
 import { ConfirmDialog } from './confirm-dialog';
+import { MinorFix } from './minor-fix';
+import { RateLimitOverride } from './rate-limit-override';
 import { StatusBadge } from './status-badge';
 import type { ArticleCommands } from './use-article-commands';
 
@@ -72,9 +74,12 @@ export function ReviewBar({
 }: ReviewBarProps) {
   const [confirm, setConfirm] = useState<Confirmation | null>(null);
   const [note, setNote] = useState('');
+  const [minor, setMinor] = useState(false);
+  const [overrideLimit, setOverrideLimit] = useState(false);
   const [busy, setBusy] = useState(false);
   const live = article.publish?.live ?? false;
   const status = article.status;
+  const rateLimited = heldByRateLimit(article);
 
   const direct = async (run: () => Promise<unknown>, done: string, failed: string) => {
     setBusy(true);
@@ -133,7 +138,13 @@ export function ReviewBar({
           cancelLabel: 'Not now',
           variant: 'primary' as const,
           run: async () => {
-            await commands.publishNow(live && status === 'in_review' ? { correctionNote: note.trim() } : {});
+            const correction = live && status === 'in_review';
+            // From approved or a failed publish, `minor` is left out: the server keeps the choice
+            // the owner made when approving (a scheduled correction published now, a retry).
+            await commands.publishNow({
+              ...(correction ? { correctionNote: note.trim(), minor } : {}),
+              overrideRateLimit: rateLimited && overrideLimit,
+            });
             toastSuccess('Publishing now.');
           },
         };
@@ -180,8 +191,11 @@ export function ReviewBar({
   })();
 
   const needsNote = confirm === 'publishNow' && live && status === 'in_review';
+  const offersOverride = confirm === 'publishNow' && rateLimited;
   const ask = (kind: Confirmation) => {
     setNote('');
+    setMinor(false);
+    setOverrideLimit(false);
     setConfirm(kind);
   };
 
@@ -471,17 +485,21 @@ export function ReviewBar({
           returnFocus={returnFocus}
         >
           {needsNote ? (
-            <Field label="Correction note" description="Shown on the page with today’s date." required>
-              <Textarea
-                rows={3}
-                maxLength={1000}
-                value={note}
-                onChange={(event) => {
-                  setNote(event.target.value);
-                }}
-              />
-            </Field>
+            <>
+              <Field label="Correction note" description="Shown on the page with today’s date." required>
+                <Textarea
+                  rows={3}
+                  maxLength={1000}
+                  value={note}
+                  onChange={(event) => {
+                    setNote(event.target.value);
+                  }}
+                />
+              </Field>
+              <MinorFix checked={minor} onCheckedChange={setMinor} />
+            </>
           ) : null}
+          {offersOverride ? <RateLimitOverride checked={overrideLimit} onCheckedChange={setOverrideLimit} /> : null}
         </ConfirmDialog>
       ) : null}
     </div>

@@ -2,7 +2,8 @@
 
 idea -> research (a chained ``research.run``) -> interview (micro: 2 questions; full: 5-8 for
 case studies and frameworks; the job waits, ``waiting_input``, without holding a runner slot)
--> outline (OUTLINE) -> draft (DRAFT, streamed, cached prefix: style guide + brief + stories)
+-> outline (OUTLINE) -> draft (DRAFT, streamed, cached prefix: style guide + brief + stories;
+then the site's live articles it may link, :mod:`blogwriter.pipeline.links`)
 -> canonical normalization -> rubric critique (CRITIQUE) and at most two revise loops (REVISE)
 -> the seven gates -> draft assets -> finalize (calibration flags; review, or the auto-publish
 path once calibration, the judge and the owner allow it). Owner revisions (``pipeline.revise``)
@@ -20,7 +21,7 @@ Public API::
     await generate_interview(services, article, pipeline_run=n, origin=..., job_id=...)
     interview_mode(pack)                   # "micro" | "full"
     drafting_request(guide=..., brief=..., bank=..., interview=..., outline=...,
-                     pack=..., pillar=...)
+                     pack=..., pillar=..., links=...)
 
 Wiring (``blogwriter.main``): ``get_router()``, ``register_jobs(registry)`` (``pipeline.article``,
 ``pipeline.revise``, ``pipeline.interview-expire``), ``schedule_entries(cadence)`` (none). No

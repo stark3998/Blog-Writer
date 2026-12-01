@@ -9,6 +9,7 @@
   "mdxContent": "---\ntitle: \"Scope every tool call, not every agent\"\nslug: scope-every-tool-call\nexcerpt: \"Per-call scopes keep a confused agent from spending a whole token.\"\npillar: agents\nformat: deep-explainer\ntags: [mcp, identity]\n---\n\nAgents act with borrowed authority, and a broad token turns one bad call into many.\n\n## Why scope per call\n\nA per-call scope limits the blast radius of a confused agent.[^src-owasp]\n\n```mermaid\nflowchart LR\n  A[Agent] --> B[Gateway]\n  B --> C[Tool]\n```\n\n### The gateway pattern\n\n![Gateway issuing a scoped token per call](/api/media/uploads/2026-11/8a20d40ca664197613a433722a05122c1b2c1a4cc5548f909db6744db9a0f165.png)\n\n:::note\nRotate the gateway's signing key on every deploy.\n:::\n\n## What to do next\n\nStart with the tool that can delete data.\n\n[^src-owasp]: OWASP. *LLM Top 10*. [genai.owasp.org](https://genai.owasp.org/llm-top-10/)\n",
   "publishedAt": "2026-11-26T12:00:00Z",
   "updatedAt": "2026-11-26T12:00:00Z",
+  "contentModifiedAt": "2026-11-26T12:00:00Z",
   "date": "2026-11-26",
   "tags": [
     "mcp",

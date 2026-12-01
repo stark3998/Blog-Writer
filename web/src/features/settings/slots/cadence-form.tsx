@@ -61,6 +61,7 @@ const FIELD_NAMES: Readonly<Record<string, string>> = {
   vetoNotice: 'Veto notice',
   articlePublish: 'Article publishes',
   minVetoLeadHours: 'Veto notice lead',
+  maxNewArticlesPerWeek: 'New articles per 7 days',
   businessHoursStart: 'Business hours',
   businessHoursEnd: 'Business hours',
   postSlots: 'Post slots',
@@ -98,6 +99,7 @@ function describeCadence(draft: CadenceDraft): string {
     `Drafting starts: ${at(draft.draftDay)}`,
     `Veto notice: ${at(draft.vetoNotice)}`,
     `Article publishes: ${at(draft.articlePublish)}`,
+    `New articles in any 7 days: at most ${draft.maxNewArticlesPerWeek}`,
     `Business hours: ${draft.businessHoursStart} to ${draft.businessHoursEnd}`,
     `Reply reminders (minutes): ${draft.replyMinutes}`,
     `Snapshot reminders (hours): ${draft.snapshotHours}`,
@@ -541,6 +543,16 @@ export function CadenceForm({ source, latest, onReload }: CadenceFormProps) {
             value={draft.minVetoLeadHours}
             error={errors.minVetoLeadHours}
             onChange={setText('minVetoLeadHours')}
+          />
+          <NumberField
+            label="New articles in any 7 days, at most"
+            description="A publish beyond this waits for you: publish it later, or let it go out past the limit. Corrections never count."
+            unit="articles"
+            min={1}
+            max={7}
+            value={draft.maxNewArticlesPerWeek}
+            error={errors.maxNewArticlesPerWeek}
+            onChange={setText('maxNewArticlesPerWeek')}
           />
           <Fieldset
             legend="Business hours"

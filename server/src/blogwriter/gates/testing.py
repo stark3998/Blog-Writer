@@ -61,6 +61,11 @@ SAMPLE_META = ArticleMeta(
     pillar="identity",
     format="deep-explainer",
     tags=["identity", "migration"],
+    seo_title="Microsoft Entra ID: migrate 2,000 apps from Okta",
+    seo_description=(
+        "Microsoft Entra ID migration from Okta: what broke first across 2,000 apps in 14 "
+        "months, and the attribute mapping checks to run first."
+    ),
 )
 SAMPLE_BODY = f"""Last March I moved 2,000 apps from Okta to Microsoft Entra ID over 14 months. \
 SCIM provisioning broke for 37 of them because the attribute mapping used \

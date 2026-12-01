@@ -15,6 +15,9 @@ from pydantic import Field, field_validator, model_validator
 
 from blogwriter.domain.api import ApiModel
 from blogwriter.domain.articles import (
+    MAX_SEO_DESCRIPTION,
+    MAX_SEO_TITLE,
+    SEO_FIELDS,
     Article,
     ArticleMeta,
     ArticleVersion,
@@ -22,6 +25,7 @@ from blogwriter.domain.articles import (
     GateReport,
     PublishState,
     SeriesRef,
+    is_plain_line,
 )
 from blogwriter.domain.base import DocId, DomainModel, Sha256Hex, Slug, Timestamp
 from blogwriter.domain.common import Finding
@@ -70,7 +74,11 @@ class SeriesIn(ApiModel):
 
 
 class ArticleMetaIn(ApiModel):
-    """The frontmatter fields as the editor sends them (all optional while drafting)."""
+    """The frontmatter fields and the search metadata as the editor sends them (all optional
+    while drafting). The search metadata must already be one line of plain text (the editor
+    checks it as the owner types); the frontmatter fields are checked on save instead
+    (``meta_findings``). An autosave without a search-metadata field keeps its stored value
+    (:meth:`unsent_search_fields`)."""
 
     title: str | None = Field(default=None, min_length=1, max_length=150)
     slug: Slug | None = None
@@ -79,11 +87,23 @@ class ArticleMetaIn(ApiModel):
     format: _ShortSlug | None = None
     tags: list[_ShortSlug] = Field(default_factory=list[str], max_length=10)
     series: SeriesIn | None = None
+    seo_title: str | None = Field(default=None, min_length=1, max_length=MAX_SEO_TITLE)
+    seo_description: str | None = Field(default=None, min_length=1, max_length=MAX_SEO_DESCRIPTION)
 
     @field_validator("title", "excerpt")
     @classmethod
     def _storable(cls, value: str | None) -> str | None:
         return None if value is None else _no_lone_surrogates(value)
+
+    @field_validator("seo_title", "seo_description")
+    @classmethod
+    def _plain_line(cls, value: str | None) -> str | None:
+        if value is not None and not is_plain_line(value):
+            raise ValueError(
+                "must be one line of plain text: no '<', line breaks or control characters, "
+                "and no spaces at the start or end"
+            )
+        return value
 
     @field_validator("tags")
     @classmethod
@@ -91,6 +111,11 @@ class ArticleMetaIn(ApiModel):
         if len(value) != len(set(value)):
             raise ValueError("tags must be unique")
         return value
+
+    def unsent_search_fields(self) -> frozenset[str]:
+        """The search-metadata fields this request leaves out (an older editor): an autosave
+        keeps their stored values instead of clearing them. ``null`` clears a field."""
+        return SEO_FIELDS - self.model_fields_set
 
     def to_meta(self) -> ArticleMeta:
         series = self.series
@@ -104,6 +129,8 @@ class ArticleMetaIn(ApiModel):
             series=None
             if series is None
             else SeriesRef(id=series.id, title=series.title, part=series.part, total=series.total),
+            seo_title=self.seo_title,
+            seo_description=self.seo_description,
         )
 
 

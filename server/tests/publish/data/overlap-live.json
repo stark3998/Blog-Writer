@@ -1,0 +1,332 @@
+{
+  "note": "The 22 live articles of jatinmadan.com crawled on 2026-11-30: slug, title and the body's H2 headings in page order (the portfolio's own headings, such as \"In short\", \"Corrections\", \"How this article was made\" and \"Related writing\", left out). Calibrates blogwriter.publish.overlap.",
+  "articles": [
+    {
+      "slug": "red-team-and-evaluation-gates-for-foundry-agents",
+      "title": "Red-team and gate Microsoft Foundry agents before and after release",
+      "h2": [
+        "Date every status before a gate depends on it",
+        "A threat model that pairs each attack with a test and a signal",
+        "Scan and evaluate the exact candidate before release",
+        "Make the CI evaluation fail for the right reason",
+        "Run the same checks against production after release",
+        "Prove the runtime controls fire",
+        "When a production check fails",
+        "Pitfalls",
+        "Community perspectives",
+        "Start with one agent on Monday",
+        "References"
+      ]
+    },
+    {
+      "slug": "entra-agent-users-and-per-tool-access-controls",
+      "title": "Entra agent users: enforce per-tool access and prove the cutoff",
+      "h2": [
+        "Make the agent user a workload exception",
+        "Trace the caller all the way to the resource",
+        "Provision the account separately from its access",
+        "Threat-model the handoff from retrieved text to tool calls",
+        "Enforce the registry's approved scope at the gateway",
+        "Prove SecOps can attribute a tool action",
+        "Rehearse containment for the user and the backing identity",
+        "Start with one SharePoint tool",
+        "References"
+      ]
+    },
+    {
+      "slug": "secretless-azd-releases-foundry-agent-tool-access",
+      "title": "Microsoft Foundry agents: secretless azd releases, enforced tool scope",
+      "h2": [
+        "Threat-model the release job and the tool caller separately",
+        "Bootstrap once and test release RBAC by deployment mode",
+        "Bind federated login to the production release path",
+        "Diagnose token exchange before changing Azure roles",
+        "Inventory the identity and secrets on every MCP connection",
+        "Enforce tool scope across agent handoffs",
+        "Rehearse isolation without disabling the whole project",
+        "References"
+      ]
+    },
+    {
+      "slug": "governing-mcp-tools-and-skills-with-runtime-policy",
+      "title": "Enforce MCP tool and skill grants across an agent fleet at runtime",
+      "h2": [
+        "Publish approved scopes as runtime policy",
+        "Threat model: from an alert read to a case write",
+        "Set different release gates for HTTP and STDIO",
+        "Keep agent identity intact across the handoff",
+        "Check skill permissions before building agent context",
+        "Bind write approval to the exact change",
+        "Rehearse tracing and containing one agent",
+        "References"
+      ]
+    },
+    {
+      "slug": "foundry-hosted-agent-egress-and-tool-permissions",
+      "title": "Isolate Microsoft Foundry hosted agents in a VNet and test each path",
+      "h2": [
+        "Private ingress does not restrict agent egress",
+        "Build the injected VNet: DNS, private endpoints and TLS exemptions",
+        "Direct, managed and Toolbox MCP calls take different paths",
+        "Threat model: an approved MCP server can still accept the wrong action",
+        "Narrow tool scope in Foundry and make the server refuse the rest",
+        "Run acceptance tests from the path that production uses",
+        "Show which control denied the call",
+        "Community perspectives",
+        "References"
+      ]
+    },
+    {
+      "slug": "write-boundaries-for-browser-agents-in-microsoft-foundry",
+      "title": "Microsoft Foundry Browser Automation: read-only browsing, gated writes",
+      "h2": [
+        "Check release status per feature, not per tool",
+        "The browser workspace is a separate security boundary",
+        "Threat model the page, the tool and the agent handoff",
+        "Review the identity the target actually authorizes",
+        "Verify which inputs Prompt Shields actually sees",
+        "Approve the exact write and enforce it outside the agent",
+        "Contain a session without waiting for the agent",
+        "Prove the downstream outcome before signing off",
+        "References"
+      ]
+    },
+    {
+      "slug": "tool-access-and-identity-cutoffs-for-unattended-mcp-agents",
+      "title": "Enforce scope and cut off unattended MCP agents on Entra Agent ID",
+      "h2": [
+        "Publish registry approvals as gateway policy",
+        "Threat-model what an authenticated agent can be induced to do",
+        "Decide what a Foundry routine runs as",
+        "Bind each access token to one API hop",
+        "Approve writes where they take effect",
+        "Two pitfalls that undo the scope ceiling and the cutoff",
+        "Trace one tool call without logging a bearer token",
+        "Time the cutoff with tokens already issued",
+        "References"
+      ]
+    },
+    {
+      "slug": "proving-ai-agent-sovereignty-one-hop-at-a-time",
+      "title": "Prove Microsoft Foundry agent sovereignty one hop at a time",
+      "h2": [
+        "Threat-model an incident record from intake to case write",
+        "Make wrong-audience rejection an MCP release gate",
+        "Verify agent identity one hop past the handoff",
+        "Sign off inference, thread storage and backups separately",
+        "Reconstruct the authorization decision without retaining prompts",
+        "Enforce recipient rules where the tool sends the data",
+        "Time revocation, run stops and queue cancellation separately",
+        "Pitfalls that pass review and fail in production",
+        "The first check to run",
+        "References"
+      ]
+    },
+    {
+      "slug": "windows-365-for-agents-gating-on-premises-writes",
+      "title": "Windows 365 for Agents on-premises access: prove the write gates first",
+      "h2": [
+        "The on-premises preview widens reach and leaves write scope to you",
+        "Checkout separates the requesting agent from the Windows user",
+        "Configure one private app and test two permission gates",
+        "Put the write gate outside the model",
+        "Keep pooled reset as the baseline for persistent Cloud PCs",
+        "Require action-level attribution before enabling Foundry writes",
+        "Start read-only and rehearse revocation",
+        "Community perspectives",
+        "References"
+      ]
+    },
+    {
+      "slug": "foundry-toolbox-controls-for-production-write-access",
+      "title": "Prove Microsoft Foundry Toolbox controls before granting write access",
+      "h2": [
+        "A registry entry is not an enforced write scope",
+        "Test a pinned version before moving the shared endpoint",
+        "Test save-time Deny and runtime Deny separately",
+        "Authorize the identity the downstream service actually sees",
+        "Bind approval to the action and the target",
+        "Review the calls that Monitor cannot attribute",
+        "Monday rollout checklist for a two-client pilot",
+        "References"
+      ]
+    },
+    {
+      "slug": "testing-azure-agent-grid-and-aks-agent-sandbox",
+      "title": "Azure Agent Grid and AKS Agent Sandbox: a pre-production test plan",
+      "h2": [
+        "Three preview gates and one managed GA path",
+        "Agent Grid decides what an enrolled workload can reach",
+        "A session gets its own guest kernel and shares the rest",
+        "Install the standalone sandbox and prove the runtime was selected",
+        "Make an approved MCP tool refuse an out-of-scope write",
+        "Trace the decision chain and rehearse containment",
+        "Monday's checklist for a nonproduction pilot",
+        "References"
+      ]
+    },
+    {
+      "slug": "intune-mxc-defender-runtime-protection-before-go-live",
+      "title": "Prove Intune MXC containment and Defender blocking before go-live",
+      "h2": [
+        "MXC, Intune containment and Defender runtime protection have separate release statuses",
+        "MXC limits workload access while Defender inspects supported paths",
+        "Assign one agent a narrow policy and pull the assignment record",
+        "Check the inspection path before switching Defender from Audit to Block",
+        "Test a Defender detection and an MXC denial independently",
+        "Make the risk tier decide what can ship and who can stop it",
+        "Community perspectives",
+        "Monday checklist for one agent and one test ring",
+        "References"
+      ]
+    },
+    {
+      "slug": "foundry-hosted-agent-egress-is-not-mcp-authorization",
+      "title": "Microsoft Foundry hosted-agent egress: prove denials before writes",
+      "h2": [
+        "GA covers managed hosted agents, not every rule or deployment",
+        "A deployment check is not a runtime decision",
+        "Attach the egress policy to the hosted-agent version",
+        "Scope Azure Policy above the project and prove Deny",
+        "Pin private CA trust at the account and test both TLS paths",
+        "Authorize the MCP tool call, not just the destination",
+        "Run the pilot checks before granting production write access",
+        "Community perspective",
+        "References"
+      ]
+    },
+    {
+      "slug": "entra-backup-premium-hard-deletion-protection-cutover",
+      "title": "Test Entra Backup Premium and Hard Deletion Protection before cutover",
+      "h2": [
+        "Standard reached GA, but Premium is an opt-in preview",
+        "Set the rollback deadline from a snapshot you can use",
+        "Test policy rollback, app links and user authenticators separately",
+        "Protect app identities whose original IDs are costly to lose",
+        "Review the recovery scope before changing the tenant",
+        "Give cloud workforce, synced workforce and CIAM separate sign-offs",
+        "Community perspectives",
+        "Monday checklist for the next Okta migration wave",
+        "References"
+      ]
+    },
+    {
+      "slug": "proving-purview-network-dlp-on-entra-global-secure-access",
+      "title": "Prove Purview network DLP blocks agent uploads on Global Secure Access",
+      "h2": [
+        "Release status: the Global Secure Access integration is GA",
+        "An HTTPS payload verdict needs forwarding, inspection, a scan rule and a DLP policy",
+        "Configure one inspected destination before expanding the pilot",
+        "Prove the block and identify the calling agent",
+        "Test tool permissions and memory access separately from DLP",
+        "Use the AI system inventory to set the release gate",
+        "Pilot one route and rehearse how to stop it",
+        "Community perspectives",
+        "References"
+      ]
+    },
+    {
+      "slug": "scoping-agent-egress-with-entra-global-secure-access",
+      "title": "Scope agent egress with the Entra Global Secure Access MCP firewall",
+      "h2": [
+        "The release record mostly says preview",
+        "Two forwarding paths reach the edge, and stdio stays local",
+        "Configure an agent-only pilot and verify a denied tool call",
+        "Allow the tool at the gateway, authorise the action at the server",
+        "Prove which credential the MCP server accepted",
+        "Gate production on failure evidence and reversible containment",
+        "Monday checklist for a read-only pilot",
+        "References"
+      ]
+    },
+    {
+      "slug": "local-ai-agent-enforcement-with-defender-for-endpoint",
+      "title": "Prove Defender for Endpoint blocks prompt injection in local AI agents",
+      "h2": [
+        "Microsoft announced GA, but the Learn pages still say Preview",
+        "Agent-native hooks and network inspection cover different agents",
+        "Qualify the client, build and endpoint before assigning policy",
+        "Set Audit and verify the effective endpoint policy",
+        "Require a Defender alert and a Defender-attributed block",
+        "Enforce tool and data scope outside the agent",
+        "Decide what evidence to retain and who can contain an agent",
+        "What to do on Monday",
+        "References"
+      ]
+    },
+    {
+      "slug": "agent-conditional-access-from-token-to-tool",
+      "title": "Conditional Access for agents: target the token, prove the write stops",
+      "h2": [
+        "Separate the Agent 365 release from the Entra controls you can deploy",
+        "Map each agent path to a subject, a resource and a policy assignment",
+        "Start with one report-only block against a pilot resource",
+        "Investigate an Agent 365 finding without assuming Entra blocked a token",
+        "Make the MCP server enforce the write scope the registry approves",
+        "Test a fresh token request and an existing-token tool call separately",
+        "Community perspectives",
+        "Monday's pilot starts with one write and a named stop authority",
+        "References"
+      ]
+    },
+    {
+      "slug": "entra-agent-id-governance-before-migration-cutover",
+      "title": "Microsoft Entra Agent ID governance: prove containment before cutover",
+      "h2": [
+        "Set separate release gates for Agent ID and its governance controls",
+        "Find the principal that actually authorizes the resource call",
+        "Drill lifecycle enforcement and recovery on disposable identities",
+        "Build the access package for the principal that needs the grant",
+        "Don't confuse task-scoped authority with dynamic membership",
+        "Prove what survives a blueprint shutdown",
+        "Community perspectives",
+        "Put one agent through the cutover gate on Monday",
+        "References"
+      ]
+    },
+    {
+      "slug": "production-write-gates-for-copilot-studio-agents-and-mcp",
+      "title": "Copilot Studio agents and MCP: enforce write gates before production",
+      "h2": [
+        "GA applies to one connection path at a time",
+        "Trace the credential that reaches each endpoint",
+        "Configure a pilot before granting production writes",
+        "Make approved write scope enforceable at the gateway",
+        "Put approval inside the tool that performs the write",
+        "A tool call on the activity map does not prove a write",
+        "Rehearse containment for the credential the route carries",
+        "Community perspectives",
+        "Monday's rollout checklist starts with one proposed write",
+        "References"
+      ]
+    },
+    {
+      "slug": "entra-agent-id-blueprints-pkce-mcp-consent",
+      "title": "Entra Agent ID after Ignite 2026: blueprints, PKCE for local agents and MCP clients without pre-registration",
+      "h2": [
+        "Core availability does not clear the previews for production",
+        "Choose blueprint mode before creating the identity",
+        "Use browser sign-in with S256 PKCE for a registered local agent",
+        "An MCP client can skip preregistration without skipping consent",
+        "Use the agent's client ID for consent and its object ID for grants",
+        "Threat model: the gateway decides what a valid token can write",
+        "Split the 2,000 apps by protocol and keep agents on the pilot track",
+        "Customer sign-in gets its own acceptance tests",
+        "The first drill",
+        "References"
+      ]
+    },
+    {
+      "slug": "azure-cloud-hsm-hardware-audit-logging-security-compliance",
+      "title": "Azure Cloud HSM Hardware Audit Logging: Verifiable Audit Trails for Security and Compliance",
+      "h2": [
+        "Architecture Overview",
+        "Key Technical Observations",
+        "How It Works: Under the Hood of Azure Cloud HSM Audit Logging",
+        "Quick Tips & Tricks",
+        "Conclusion",
+        "References"
+      ]
+    }
+  ]
+}

@@ -114,6 +114,8 @@ async def test_no_seeder_is_logged(
             ["reminders", "snapshotHours", 0],
         ),
         ({"timezone": "Mars/Olympus"}, ["timezone"]),
+        ({"maxNewArticlesPerWeek": 0}, ["maxNewArticlesPerWeek"]),
+        ({"maxNewArticlesPerWeek": 8}, ["maxNewArticlesPerWeek"]),
     ],
 )
 async def test_calendar_rules(
@@ -129,6 +131,20 @@ async def test_two_slots_a_day_are_fine_when_not_blocked(client: httpx.AsyncClie
     slots = [{"day": "tue", "time": "10:00"}, {"day": "tue", "time": "15:00"}]
     body = {**await cadence_body(client), "postSlots": slots, "sameDayBlock": False}
     assert (await client.put("/api/kb/cadence", headers=CREATE, json=body)).status_code == 200
+
+
+async def test_the_owner_sets_the_limit_of_new_articles(client: httpx.AsyncClient) -> None:
+    body = await cadence_body(client)
+    assert body["maxNewArticlesPerWeek"] == 2
+    body["maxNewArticlesPerWeek"] = 3
+    saved = await client.put("/api/kb/cadence", headers=CREATE, json=body)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["item"]["maxNewArticlesPerWeek"] == 3
+    del body["maxNewArticlesPerWeek"]  # every field is required: a client never resets it
+    response = await client.put(
+        "/api/kb/cadence", headers={**WRITE, "If-Match": saved.headers["etag"]}, json=body
+    )
+    assert response.status_code == 422
 
 
 # --------------------------------------------------------------------------------------------

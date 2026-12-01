@@ -15,9 +15,11 @@ from blogwriter.pipeline.text import (
     mermaid_sources,
     normalize_body,
     plain_text,
+    search_text,
     slug_of,
     tag_slugs,
 )
+from blogwriter.publish.links import SiteLinks
 
 CITATIONS = sample_brief().citations
 
@@ -125,6 +127,19 @@ def test_dialect_errors_name_unknown_sources() -> None:
     assert "citation-unknown-source" in codes
 
 
+def test_dialect_errors_name_links_to_articles_that_are_not_live() -> None:
+    body = (
+        "Intro.\n\nSee [the gateway](https://owner-site.example/blog/mcp-gateway) and "
+        "[the agents hub](https://owner-site.example/topics/agents).\n\n"
+        "Not [a draft](https://owner-site.example/blog/draft-only).\n"
+    )
+    site = SiteLinks(host="owner-site.example", live=frozenset({"mcp-gateway"}))
+    assert [(issue.code, issue.line) for issue in dialect_errors(body, [], site=site)] == [
+        ("link-not-live", 5)
+    ]
+    assert dialect_errors(body, []) == ()  # without the live articles, nothing judges them
+
+
 def test_mermaid_sources_in_order() -> None:
     body = (
         "```mermaid\nflowchart LR\n  A --> B\n```\n\n```python\nx = 1\n```\n\n"
@@ -146,3 +161,18 @@ def test_small_helpers() -> None:
         "a" * 40,
     ]
     assert [len(piece) for piece in chunks("x" * 9000)] == [4000, 4000, 1000]
+
+
+def test_search_text_is_plain_whole_or_nothing() -> None:
+    assert search_text(' "Entra ID:\n scope tokens per call " ', 70) == (
+        "Entra ID: scope tokens per call"
+    )
+    # Over the hard cap it is dropped, never cut: the lint says it is missing and the portfolio
+    # falls back to the title and the excerpt.
+    assert search_text("word " * 40, 70) is None
+    assert search_text("a" * 71, 70) is None
+    assert search_text("a" * 70, 70) == "a" * 70
+    assert search_text("  " + "a" * 70 + "\n  ", 70) == "a" * 70  # spaces are not counted
+    assert search_text(None, 70) is None
+    assert search_text("  ", 70) is None
+    assert search_text("Bad \ufffe character", 70) is None  # no valid ArticleMeta value

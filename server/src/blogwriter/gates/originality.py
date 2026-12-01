@@ -17,6 +17,10 @@
   unreadable corpus is ``novelty-unavailable``: the gate fails (never passes). Corpus articles
   without a current embedding are embedded in the same batch and their ``embedding`` field is
   back-filled (gates owns it).
+- **Overlap with live articles (overridable, deterministic).** Before a first publish, the
+  title, slug and H2 headings against every live ``published-blogs`` document
+  (:mod:`blogwriter.publish.overlap`, in the ``deterministic`` step): one finding per live
+  article it overlaps, naming it. The publish job checks again before the first publish.
 
 ==============================  =========  =======================================================
 code                            blocks     when
@@ -26,6 +30,7 @@ code                            blocks     when
 ``specifics-below-minimum``     yes        too few specifics
 ``novelty-too-similar``         yes        too close to a live article (``ref``: its id)
 ``novelty-unavailable``         yes        the novelty check could not run
+``overlap-live-article``        yes        overlaps a live article (``ref``: its slug)
 slop codes                      no         :mod:`blogwriter.gates.slop`
 ==============================  =========  =======================================================
 """

@@ -30,8 +30,11 @@ and when the two disagree the corpus wins. Fixtures come from the Phase 0 spike
    - The writer keeps redirects one hop deep: when B is renamed to C, the stub A → B is rewritten to
      A → C.
 3. **Timestamps are UTC `YYYY-MM-DDTHH:MM:SSZ`.** Fixed width, so string order (Cosmos `ORDER BY`,
-   `<=`) is time order. `updatedAt >= publishedAt`. The v1 field `date` is the UTC date of
-   `publishedAt`.
+   `<=`) is time order. `updatedAt >= publishedAt`, and `publishedAt <= contentModifiedAt <=
+   updatedAt`. The v1 field `date` is the UTC date of `publishedAt`. `contentModifiedAt` is the
+   honest "last modified" date (readers use it for `dateModified`, the visible updated date and the
+   sitemap's `lastmod`): it moves only when the content changes substantively. A credit, a link, a
+   typo fix or new `seo` text leaves it where it was, while `updatedAt` still moves.
 4. **Future-dated documents never render.** The writer publishes at the publication instant (the
    validator rejects a published document whose `publishedAt` is after now + 60 s), and readers
    still skip any document whose `publishedAt` is after the build time.
@@ -59,7 +62,10 @@ and when the two disagree the corpus wins. Fixtures come from the Phase 0 spike
 
 A published document carries every field the renderer produces (see `allOf[0]` in the schema):
 lists may be empty but are present. `mdxContent`, `date`, `sourceUrl`, `sourceType`, `series`,
-`canonicalUrl` and `seo` are optional. Cosmos system properties (`_rid`, `_self`, `_etag`,
+`canonicalUrl`, `seo` and `contentModifiedAt` are optional (without `contentModifiedAt`, or with
+one before `publishedAt`, readers take the newest of `publishedAt` and the dates of the
+`corrections`, each date read as midnight UTC: the portfolio's `contentModified`; never
+`updatedAt`). Cosmos system properties (`_rid`, `_self`, `_etag`,
 `_attachments`, `_ts`, `_lsn`) are accepted on documents read back from the store; no other unknown
 property is.
 
@@ -162,3 +168,6 @@ the two engines (2026-11-26).
 - 2026-11-26: published-blogs v2, sanitizer profile v1 and dialect corpus v1 frozen (Phase 1).
 - 2026-11-26 (freeze review): invariant 7 spells out that `htmlContent` is self-contained, and the
   validator enforces it; the portfolio's query keeps legacy v1 documents; stubs wait for PR B.
+- 2026-11-30: optional `contentModifiedAt` on published documents (compatible change, still
+  `schemaVersion` 2). The validator checks `publishedAt <= contentModifiedAt <= updatedAt`. Deploy
+  the portfolio with its copy of this schema before the server that writes the field.

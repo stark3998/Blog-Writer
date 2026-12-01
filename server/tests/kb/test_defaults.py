@@ -199,6 +199,7 @@ def test_plan_cadence() -> None:
     assert (cadence.article_publish.day, cadence.article_publish.time) == ("mon", "09:00")
     assert (cadence.veto_notice.day, cadence.veto_notice.time) == ("fri", "12:00")
     assert cadence.min_veto_lead_hours == 48
+    assert cadence.max_new_articles_per_week == 2
     slots = [(s.day, s.time, s.kind, s.window_minutes) for s in cadence.post_slots]
     assert slots == [
         ("tue", "10:00", "primary", 120),

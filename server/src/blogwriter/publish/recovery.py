@@ -14,6 +14,11 @@ retries it. It never touches an article whose named job is still active (a live 
 Callers: publish-now and unpublish (first, quietly: the owner is acting), the System cancel of a
 publish job (:func:`after_cancel`, which waits briefly for the runner to stop the step) and the
 quarantine hook (:func:`after_quarantine`), both with the ``publish_failed`` alert and a push.
+
+A run that ended this way also leaves its first-publish reservation behind (it reserved in its
+``check`` step, :mod:`blogwriter.publish.rate`): releasing a stranded publish and both hooks drop
+it, best effort, unless the run wrote the page (the article went live and keeps counting). One
+never dropped stops being in force once its article moves on, and expires with the 7-day window.
 """
 
 from __future__ import annotations
@@ -40,7 +45,9 @@ from blogwriter.domain.jobtypes import PUBLISH_ARTICLE, PUBLISH_UNPUBLISH, Artic
 from blogwriter.domain.ports import JobQueue, Services
 from blogwriter.domain.settings import Blocklist
 from blogwriter.domain.states import ArticleStatus, TransitionError, TransitionRefused
+from blogwriter.jobs import Job
 from blogwriter.notify import emit_alert
+from blogwriter.publish.rate import release_first_publish
 from blogwriter.publish.screen import cleared_title
 from blogwriter.publish.state import push_notice, studio_path
 
@@ -51,6 +58,7 @@ __all__ = [
     "after_cancel",
     "after_quarantine",
     "named_job_ended",
+    "page_written",
     "publish_in_progress",
     "release_stranded",
 ]
@@ -112,6 +120,42 @@ async def _notify(services: Services, article: Article, reason: str) -> None:
     _logger.warning("publish_released", extra={"article_id": article.id, "publish_code": reason})
 
 
+def page_written(job: Job) -> bool:
+    """Whether a ``publish.article`` run wrote the published page: its ``upsert`` step finished,
+    or checkpointed ``created`` the moment the page existed (``publishedAt`` comes after)."""
+    step = job.step("upsert")
+    if step is None or step.status == "pending":
+        return False
+    if step.status == "succeeded":
+        return True
+    output = step.output
+    return isinstance(output, dict) and output.get("created") is not None
+
+
+async def _release_reservation(services: Services, article_id: str, job_id: str) -> None:
+    """Drop the first-publish reservation of a publish run that ended, unless it wrote the page
+    (best effort)."""
+    try:
+        job = await services.jobs.get(job_id)
+    except NotFound:
+        job = None
+    except StoreError:
+        _logger.warning(
+            "publish_reservation_not_released", extra={"article_id": article_id, "job_id": job_id}
+        )
+        return
+    if job is not None and page_written(job):
+        return
+    try:
+        await release_first_publish(
+            services.store, article_id, job_id=job_id, now=services.clock.now()
+        )
+    except StoreError:
+        _logger.warning(
+            "publish_reservation_not_released", extra={"article_id": article_id, "job_id": job_id}
+        )
+
+
 async def release_stranded(
     services: Services,
     article_id: str,
@@ -154,6 +198,8 @@ async def release_stranded(
         )
     except (_Moved, TransitionError, TransitionRefused):
         return None
+    if article.status is S.PUBLISHING and named is not None:
+        await _release_reservation(services, article.id, named)
     if notify:
         await _notify(services, moved.doc, reason)
     else:
@@ -180,11 +226,14 @@ async def after_quarantine(services: Services, job_id: str) -> Stored[Article] |
     if article_id is None:
         return None
     try:
-        return await release_stranded(
+        released = await release_stranded(
             services, article_id, reason="quarantined", job_id=job_id, notify=True
         )
     except NotFound:
-        return None
+        released = None
+    if released is None and job.type == PUBLISH_ARTICLE and not job.is_active:
+        await _release_reservation(services, article_id, job_id)
+    return released
 
 
 async def after_cancel(
@@ -210,8 +259,11 @@ async def after_cancel(
     if job.is_active:
         return None
     try:
-        return await release_stranded(
+        released = await release_stranded(
             services, article_id, reason="cancelled", job_id=job_id, notify=True
         )
     except NotFound:
-        return None
+        released = None
+    if released is None and job.type == PUBLISH_ARTICLE:
+        await _release_reservation(services, article_id, job_id)
+    return released

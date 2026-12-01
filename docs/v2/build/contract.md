@@ -168,6 +168,7 @@ edits).
 | `standards_catalog` (singleton) | `settings` | gates | none |
 | `profile_checklist` (singleton) | `settings` | engagement | none |
 | `backup_status` (singleton) | `settings` | backups | none |
+| `first_publishes` (singleton `first-publishes`: the ledger of first publishes) | `settings` | publish (the `check` step reserves, failures release; `docstore.update_singleton`, If-Match) | none |
 | `experiment` `insight_suggestion` `eval_topic` `eval_result` `analytics_import` | `settings` | analytics | none |
 | `story` `pov` | `stories` (`/id`) | stories | none |
 | `interview` | `stories` | pipeline | none |
@@ -1472,11 +1473,12 @@ def classify_review(article: Article, gated_body: str, approved_body: str) -> Ca
 
 | Method | Path | Request | Response | Codes |
 |---|---|---|---|---|
-| POST | `/api/articles/{id}/approve` | `{publishAt?, correctionNote?, slug?}`, If-Match | 200 `{article: Versioned[Article], jobId}`: in_review -> approved, `publish.publishAt` (default: `slots.next_article_publish(cadence, after=now)`), `publish.auto = false`, calibration recorded (`record_review` through `update_singleton`, `CalibrationFlags.outcome`), `publish.article` enqueued with `enqueue_once(..., publish_job_id(articleId, version), on_conflict="rerun")` (a re-approval after a veto or cancel gets `-r<n>`), `PublishInput(publish_at=publishAt)`, `run_after = publishAt` | 409 `gates_blocking{blocking[]}`, `meta_incomplete{missing[]}`, `clearance_required`, `correction_note_required` (live article), `slug_taken` (a `published-blogs/<slug>` document exists and `not article.owns_slug(slug)`), `report_stale`, `eval_article` |
-| POST | `/api/articles/{id}/publish-now` | If-Match | as approve with `publishAt = now`, from in_review or approved (`on_conflict="replace"` cancels the scheduled job) | as approve |
+| POST | `/api/articles/{id}/approve` | `{publishAt?, correctionNote?, slug?, minor?, overrideRateLimit?}`, If-Match (`minor`: a credit, link or typo fix keeps `contentModifiedAt`; stored on the article as `publish.minor` (cleared once the publish is recorded) and rides on `PublishInput.minor`, ignored on the auto path; `null` or left out is not minor. `overrideRateLimit`: lifts the limit of new articles per 7 days for this one publish, `PublishInput.overrideRateLimit`; matters only for a first publish) | 200 `{article: Versioned[Article], jobId}`: in_review -> approved, `publish.publishAt` (default: `slots.next_article_publish(cadence, after=now)`), `publish.auto = false`, `publish.minor`, calibration recorded (`record_review` through `update_singleton`, `CalibrationFlags.outcome`), `publish.article` enqueued with `enqueue_once(..., publish_job_id(articleId, version), on_conflict="rerun")` (a re-approval after a veto or cancel gets `-r<n>`), `PublishInput(publish_at=publishAt, minor, override_rate_limit, origin="owner")`, `run_after = publishAt` | 409 `gates_blocking{blocking[]}`, `meta_incomplete{missing[]}`, `clearance_required`, `correction_note_required` (live article), `slug_taken` (a `published-blogs/<slug>` document exists and `not article.owns_slug(slug)`), `report_stale`, `eval_article`, `blocklist_not_configured`; 422 `confidential_text{findings[]}` (the current blocklist over everything that ships, the search metadata included), `forbidden_topic{findings[]}` (an employer forbidden topic in `meta.seoTitle`/`seoDescription` that no override of gate 3 acknowledged: the search metadata is not content, so an edit after the gates ran leaves the report valid) |
+| POST | `/api/articles/{id}/publish-now` | `{correctionNote?, slug?, minor?, overrideRateLimit?}` (optional), If-Match | as approve with `publishAt = now`, from in_review, approved or publish_failed (`on_conflict="replace"` cancels the scheduled job). `minor` left out (or `null`) keeps the choice stored at approval (`publish.minor`) from approved or publish_failed (a scheduled correction published now, "Retry publishing"); from in_review it is not minor | as approve |
 | POST | `/api/articles/{id}/unpublish` | If-Match | 202 `{jobId}` (published or publish_failed after a failed unpublish) | 409 |
 | POST | `/api/articles/{id}/staging-preview` | none | 202 `{jobId}` | 503 `portfolio_not_configured`, 409 `slug_taken` |
 | GET | `/api/articles/{id}/publish-status` | | `{status, publish: PublishState, job: {id, status, steps[]}\|null}` | |
+| PATCH | `/api/articles/{id}/published-meta` | `{seoTitle?, seoDescription?, contentModifiedAt?}` (only the fields sent; `null` clears a search field), If-Match | 200 `{article: Versioned[Article], documentEtag, site, indexnow}`: a published article's `meta.seoTitle`/`seoDescription` and `publish.contentModifiedAt` and its live document's `seo`, `contentModifiedAt` and `updatedAt`, in place (no version, no note, no gate run); then the site is revalidated (or the build dispatched) and IndexNow told about the article URL, best effort (`site`: `revalidated`, `build_dispatched`, `not_configured`, `failed`) | 409 `not_live`, `publish_in_progress`, `contract_invalid`, `blocklist_not_configured`; 422 `invalid_content_modified_at{earliest, latest}` (between the first publication and now), `confidential_text{findings[]}`, `forbidden_topic{findings[]}` (new search text: no gate runs here); 503 `contract_unavailable`, `store_unavailable` |
 
 Calibration on approval: `clean` when the report passed on its own, the draft is not
 review-only and `is_substantive_edit(gated body, approved body)` is false (the gated body is the
@@ -1489,9 +1491,50 @@ stays at 0: auto-publish cannot turn on before embeddings.
 
 | Type | Steps |
 |---|---|
-| `publish.article` (`PublishInput`) | `check` (article approved and `version` matches; started more than `PUBLISH_MAX_LATENESS` after `publishAt` -> hold: approved -> in_review, `lastError: publish_late`, alert and push, the owner re-approves; auto path (`publish.auto`): not paused, `veto.delivered` true and not vetoed, else -> in_review and alert; point-read `published-blogs/<slug>`: another document there and `not article.owns_slug(slug)` -> `JobFailed("slug_taken")`; article -> publishing with `publish.lastOperation = publish`. From here the writer is `publish`: only publish fields, through `articles.transition(update=...)`), `render` (`compose_document`, `render_article`, diagrams via `render_mermaid_svg` to `published/<slug>/diagram-<id>.svg`, OG PNG, hero = the owner's `hero_image` media or else the OG PNG (alt = title); content-hashed names; build and `validate_published_doc` in a thread), `upsert` (`published-blogs`; redirect stub for a renamed slug; dated correction note), `dispatch` (record `correlation` remote id first, then dispatch; find the run id and record it), `wait_build` (poll until concluded; failure -> `JobFailed("build_failed")`), `verify` (egress GET `<site>/blog/<slug>` until the page carries the new version: `has_published_marker(page, <upserted updatedAt>)`, `VERIFY_TIMEOUT_SECONDS`; a 200 with the old page is not enough), `finalize` (published, `publish.*` fields, `entity.changed`, push "Published: <title>"). Any failure: article -> publish_failed + `emit_alert("publish_failed", id)` |
+| `publish.article` (`PublishInput`) | `check` (article approved and `version` matches; started more than `PUBLISH_MAX_LATENESS` after `publishAt` -> hold: approved -> in_review, `lastError: publish_late`, alert and push, the owner re-approves; auto path (`publish.auto`): not paused, `veto.delivered` true and not vetoed, else -> in_review and alert; the current blocklist over what ships (`blocklist_hit`) and the employer's forbidden topics over the search metadata (`forbidden_topic`, unless an override of gate 3 acknowledged the topic); point-read `published-blogs/<slug>`: another document there and `not article.owns_slug(slug)` -> `JobFailed("slug_taken")`; a **first publish** (no `publish.publishedAt`) then reserves its place in the ledger of first publishes or holds (below): `overlap_live_article` when it overlaps a live article or another first publish under way that no override of gate 4 names, `publish_rate_limited` when `CadenceSettings.maxNewArticlesPerWeek` articles went live for the first time or reserved to in the last 7 days, unless `PublishInput.overrideRateLimit` on an owner's publish (`origin: owner`, never the auto path), `ledger_unreadable` when the ledger cannot be read (repair below); article -> publishing with `publish.lastOperation = publish` (a check that stops without moving the article on releases the run's reservation). From here the writer is `publish`: only publish fields, through `articles.transition(update=...)`), `render` (`compose_document`, `render_article`, diagrams via `render_mermaid_svg` to `published/<slug>/diagram-<id>.svg`, OG PNG, hero = the owner's `hero_image` media or else the OG PNG (alt = title); content-hashed names; build and `validate_published_doc` in a thread), `upsert` (`published-blogs`; redirect stub for a renamed slug; dated correction note), `dispatch` (record `correlation` remote id first, then dispatch; find the run id and record it), `wait_build` (poll until concluded; failure -> `JobFailed("build_failed")`), `verify` (egress GET `<site>/blog/<slug>` until the page carries the new version: `has_published_marker(page, <upserted updatedAt>)`, `VERIFY_TIMEOUT_SECONDS`; a 200 with the old page is not enough), `finalize` (published, `publish.*` fields, `publish.minor` cleared, `entity.changed`, push "Published: <title>"). Any failure: article -> publish_failed + `emit_alert("publish_failed", id)` and the run's reservation released unless the run already wrote the page; a System retry of a failed first publish reserves again before it moves the article back (a hold leaves it publish_failed with the hold code in both `lastError` fields) |
 | `publish.unpublish` (`ArticleJobInput`) | `upsert` (tombstone `status: unpublished`, slug reserved; `publish.lastOperation = unpublish`), `dispatch`, `wait_build`, `verify` (the page no longer renders: 404 or gone), `finalize` (unpublished). Failure -> publish_failed; the owner retries it (publish_failed -> unpublishing) |
 | `publish.staging` (`ArticleJobInput`) | `render`, `upsert` (`published-blogs-staging`; the same `slug_taken` check), `dispatch` (`BW_PUBLISH_PREVIEW_WORKFLOW`) |
+
+**The ledger of first publishes** (`settings/first-publishes`, kind `first_publishes`:
+`domain.publishing.FirstPublishLedger`; logic in `publish.rate`). The limit of new articles per 7
+days and the overlap check with other first publishes are one serialized step: the job runner
+runs several jobs at once and approvals without a chosen time share the next article slot, so
+counting first and moving the article to publishing later would let a batch through on one count,
+and `published-blogs` shows nothing of a first publish until its upsert (minutes later).
+`reserve_first_publish` reads the articles with `publish.publishedAt` in the last 7 days, then the
+live pages (in that order: the upsert writes the page before `publishedAt`, so an article read as
+published is always among the live pages), then the ledger and, with one bounded query, the
+articles its reservations name. It drops the reservations older than 7 days and decides on the
+other articles' reservations **in force**: the article still names the run that made it and is
+approved, publishing or publish_failed (a run that failed after writing its page keeps its
+place), or the reservation was made after the ledger was read. A reservation whose run was
+replaced (publish-now), pulled back, vetoed, held or cancelled where no hook released it holds
+nothing; the article's own reservations (another run's, an older slug's) are never compared with
+it nor counted against it. First the article's words (title, slug, H2 headings) against the live
+pages and the reservations in force whose article has no `publishedAt` yet
+(`overlap_live_article` unless the gate-4 override names that slug), then the count: those
+articles plus the ones with `publishedAt` in the window, each once (`publish_rate_limited` at
+`maxNewArticlesPerWeek` unless the owner lifted it). It writes this run's reservation
+`{articleId, jobId, reservedAt, slug, titleWords[], headingWords[], rateLimitOverridden}` (the
+words, never the text; `rateLimitOverridden` when the owner's override was needed), dropping the
+article's other reservations when the article still names this run, or only the pruning when it
+holds, with If-Match (`update_singleton`: a 412 decides again on the stored ledger). Reservations
+are keyed by article and job, so a re-run of the step replaces its own. The run releases its
+reservation, best effort and idempotently: whenever its `check` step stops without moving the
+article on (any hold, `superseded`, a failed move, an error on its last attempt, so an earlier
+attempt's reservation goes too), when the publish fails before the page is written, when a
+publish-now or a re-approval replaces it, and when the System cancel or the quarantine hook ends
+it before the page is written. A run that wrote the page keeps its place (the article went live).
+Whatever stays behind expires after 7 days, so an article stranded in publishing stops counting.
+At most 100 reservations (40 title and 200 heading words, 32 characters each).
+
+**A ledger that cannot be read** (it no longer fits its model) decides nothing: every first
+publish holds `ledger_unreadable` (in_review, `lastError`, alert, push) until it is repaired.
+Repair: delete the document (Data Explorer in the Azure portal: container `settings`, id and
+partition key `first-publishes`), then approve again or publish now.
+The next first publish starts an empty ledger; the articles already live still count through
+`publishedAt`, and only first publishes under way at that moment are no longer seen until their
+page is written.
 
 **Schedule.** None (publishes are delayed jobs).
 
@@ -1937,6 +1980,7 @@ All routes are owner-only; every non-GET passes CSRF. Details and codes are in t
 | POST | `/api/interviews/{id}/answers`, `/api/interviews/{id}/skip` | pipeline |
 | POST | `/api/articles/{id}/approve`, `/api/articles/{id}/publish-now`, `/api/articles/{id}/unpublish`, `/api/articles/{id}/staging-preview` | publish |
 | GET | `/api/articles/{id}/publish-status` | publish |
+| PATCH | `/api/articles/{id}/published-meta` | publish |
 | GET, POST | `/api/posts` | linkedin posts |
 | GET, PUT | `/api/posts/{id}` | linkedin posts |
 | POST | `/api/articles/{id}/posts/derive` | linkedin posts |
@@ -1998,7 +2042,7 @@ recorded before awaiting. Steps are listed in the work orders.
 | `pipeline.article` | pipeline | `PipelineInput` (`startFrom`, `interview: ask\|skip`, `parent?`) | `pipeline_job_id(articleId, n)` | `research` (child: `wait_for_child`), `interview` (`{interviewId, skipped?, expired?}`) | none | owner, planner (plan approval: delayed to `research_start`, origin owner), analytics.eval (child) |
 | `pipeline.interview-expire` | pipeline | `InterviewInput` | `interview_expire_job_id(interviewId)`, `run_after` dueAt | none | none | pipeline |
 | `pipeline.revise` | pipeline | `ReviseInput` | random | none | none | owner |
-| `publish.article` | publish | `PublishInput` (`publishAt` required) | `publish_job_id(articleId, version)`, re-runs `-r<n>` | none | `correlation`, `run` (GitHub) | publish routes, pipeline (auto path) |
+| `publish.article` | publish | `PublishInput` (`publishAt` required; `auto`, `minor`, `overrideRateLimit`) | `publish_job_id(articleId, version)`, re-runs `-r<n>` | none | `correlation`, `run` (GitHub) | publish routes, pipeline (auto path) |
 | `publish.unpublish` | publish | `ArticleJobInput` | random | none | `correlation`, `run` | owner |
 | `publish.staging` | publish | `ArticleJobInput` | random | none | `correlation` | owner |
 | `posts.derive` | linkedin posts | `ArticleJobInput` | `derive_job_id(articleId, version)`; post ids deterministic per variant | none | none | owner |
@@ -2108,7 +2152,7 @@ first and stay usable on a phone.
 | Library / Brand kit `/library/brand` | Author name and headline, colours with contrast findings, headshot and name mark uploads, art briefs | `GET/PUT /api/kb/brand`, `POST /api/media` | no |
 | Library / Format packs `/library/formats` | The four format packs (lengths, must-contain, owner input) | `GET/PUT /api/kb/formats` | no |
 | **Settings / Models** `/settings/models` | Routing and prices (read-only, from env), preferences (images, novelty and near-duplicate thresholds) | `GET/PUT /api/kb/models` | no |
-| Settings / Slots `/settings/slots` | Time zone, weekly calendar anchors, post slots, posts per mode, spacing, grace, reminder offsets, crawl and backup times; the schedule items | `GET/PUT /api/kb/cadence`, `GET /api/schedules`, `POST /api/schedules/{id}/confirm`, `/pause`, `/resume` | no |
+| Settings / Slots `/settings/slots` | Time zone, weekly calendar anchors, post slots, posts per mode, spacing, grace, reminder offsets, crawl and backup times, the limit of new articles per 7 days (`CadenceSettings.maxNewArticlesPerWeek`, 1-7, default 2); the schedule items | `GET/PUT /api/kb/cadence`, `GET /api/schedules`, `POST /api/schedules/{id}/confirm`, `/pause`, `/resume` | no |
 | Settings / Sources `/settings/sources` | Feeds and scouting queries, health, discover, crawl now | `/api/sources*`, `POST /api/sources/discover`, `POST /api/sources/crawl` | no |
 | Settings / Integrations `/settings/integrations` | LinkedIn connection (connect, token day, banner, introspect, disconnect), push on this device, portfolio and Web IQ status, profile alignment checklist | `/api/linkedin/*`, `/api/push/key`, `/api/push/subscriptions`, `/api/system/status`, `/api/engagement/profile-checklist` | connect and push setup yes |
 | Settings / Blocklist & policy `/settings/policy` | Blocklist terms, employer policy (disclaimers, forbidden topics, AI-use confirmation), autonomy (auto-publish switch, calibration streak, judge rate, pause all), owner inputs | `/api/kb/blocklist`, `/api/kb/policy`, `/api/kb/autonomy` (+ `/pause`, `/resume`), `/api/kb/inputs` | pause switch yes |
@@ -2211,6 +2255,37 @@ DRAFT/REVISE calls sequential inside a job. Background calls run inside `defer_o
 ---
 
 ## 14. Revision log
+
+**2026-11-30, revision 6** (search metadata and honest modified dates).
+
+- `ArticleMeta.seoTitle` (at most 70 characters) and `seoDescription` (at most 170): plain text,
+  written by the outline (`outline.v2`: at most 60 and 120-155) where the owner set none and
+  published as `seo.metaTitle`/`metaDescription`. Not content: `ArticleMeta.content_dump` leaves
+  them out of the content hash, so editing them makes no report, attestation or approval stale
+  (an owner or pipeline edit is still a new version). An autosave that does not send them keeps
+  them. Gate 5 and the live lint warn when they are missing or outside 60 / 120-160; gate 3 (the
+  blocklist, the employer's forbidden topics and the classifier, which reads them after the
+  document), the approval, the publish check and the in-place refresh check them against the
+  blocklist and the forbidden topics (422 / hold `forbidden_topic` unless an override of gate 3
+  acknowledged the topic). The outline drops a value over the hard cap instead of cutting it.
+- `PublishState.contentModifiedAt` and the published `contentModifiedAt` (contract changelog
+  2026-11-30): the first publication, then every republish whose content differs from
+  `lastPublishedSha256`, unless approve or publish-now said `minor` (never on the auto path).
+  The choice is stored on the article (`PublishState.minor`, cleared at `finalize`), so a
+  publish-now of a scheduled correction or a retry after a failed publish that leaves `minor`
+  out keeps it.
+- `PATCH /api/articles/{id}/published-meta` refreshes both on a live article in place
+  (`publish.metadata`, `publish.published.update_published`).
+- New articles per 7 days and overlap: `CadenceSettings.maxNewArticlesPerWeek` (1-7, default
+  2) limits first publishes (`publish_rate_limited`; `overrideRateLimit` on approve and
+  publish-now, `PublishInput.override_rate_limit`, never on the auto path), and gate 4 reports an
+  overlap with a live article (`overlap-live-article`, blocking, overridable; `ref` the live slug
+  or `slug-sha256-<hex>` for a legacy id that cannot be a ref). The publish check decides both in
+  one If-Match write of the ledger of first publishes (`settings/first-publishes`, W-B2), which
+  also compares first publishes under way (`overlap_live_article`); only reservations in force
+  (their article still names the run and may still go live) count or are compared, and a ledger
+  that cannot be read holds `ledger_unreadable` until it is deleted. Only the deterministic gate
+  step reads the site's documents (`load_inputs(..., site=True)`).
 
 **2026-11-27, revision 5** (opt-in AI illustrations; details in `integration.md`).
 

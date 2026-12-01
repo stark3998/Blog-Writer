@@ -9,6 +9,7 @@ from pydantic import AwareDatetime, Field, field_validator, model_validator
 
 from blogwriter.domain.api import ApiModel, Versioned
 from blogwriter.domain.articles import (
+    MAX_ILLUSTRATION_ALT,
     MAX_SEO_DESCRIPTION,
     MAX_SEO_TITLE,
     Article,
@@ -27,6 +28,7 @@ __all__ = [
     "PublishStepView",
     "PublishedMetaIn",
     "PublishedMetaOut",
+    "RerenderIn",
     "SiteRefresh",
 ]
 
@@ -81,19 +83,22 @@ def _plain_line(value: str | None) -> str | None:
 
 class PublishedMetaIn(ApiModel):
     """``PATCH /api/articles/{id}/published-meta`` (If-Match): refresh a live article's search
-    metadata and content-modified date in place.
+    metadata, content-modified date and hero alt text in place.
 
     Only the fields sent change. ``seoTitle`` or ``seoDescription`` set to ``null`` clears it
     (readers fall back to the title and the excerpt). ``contentModifiedAt`` (ISO-8601 with an
     offset) lies between the first publication and now, at second precision; it cannot be
-    ``null`` (send the publication time to say the content never changed).
+    ``null`` (send the publication time to say the content never changed). ``heroAlt`` is the
+    alt text of the owner's hero image (an illustration or an upload; the typographic card's is
+    the title): one line of plain text, at most 300 characters, never ``null``.
     """
 
     seo_title: str | None = Field(default=None, min_length=1, max_length=MAX_SEO_TITLE)
     seo_description: str | None = Field(default=None, min_length=1, max_length=MAX_SEO_DESCRIPTION)
     content_modified_at: AwareDatetime | None = None
+    hero_alt: str | None = Field(default=None, min_length=1, max_length=MAX_ILLUSTRATION_ALT)
 
-    @field_validator("seo_title", "seo_description")
+    @field_validator("seo_title", "seo_description", "hero_alt")
     @classmethod
     def _plain(cls, value: str | None) -> str | None:
         return _plain_line(value)
@@ -101,9 +106,10 @@ class PublishedMetaIn(ApiModel):
     @model_validator(mode="after")
     def _something_to_change(self) -> Self:
         if not self.model_fields_set:
-            raise ValueError("send seoTitle, seoDescription or contentModifiedAt")
-        if "content_modified_at" in self.model_fields_set and self.content_modified_at is None:
-            raise ValueError("contentModifiedAt cannot be null")
+            raise ValueError("send seoTitle, seoDescription, contentModifiedAt or heroAlt")
+        for name, label in (("content_modified_at", "contentModifiedAt"), ("hero_alt", "heroAlt")):
+            if name in self.model_fields_set and getattr(self, name) is None:
+                raise ValueError(f"{label} cannot be null")
         return self
 
 
@@ -122,6 +128,17 @@ class PublishedMetaOut(ApiModel):
     site: SiteRefresh
     indexnow: str
     """The IndexNow outcome (``blogwriter.publish.indexnow.Outcome``)."""
+
+
+class RerenderIn(ApiModel):
+    """``POST /api/articles/{id}/rerender`` (optional body, If-Match): render a live article
+    again in place, for the content it was last published with (no new version, no correction
+    note).
+
+    ``dryRun`` writes the re-rendered document to ``published-blogs-staging`` instead of the
+    live one, so the hero, the Open Graph card and the diagrams can be looked at first."""
+
+    dry_run: bool = False
 
 
 class PublishStepView(ApiModel):

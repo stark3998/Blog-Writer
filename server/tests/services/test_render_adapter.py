@@ -16,7 +16,7 @@ import pytest
 from pydantic.alias_generators import to_camel
 
 from blogwriter.domain.common import MediaRef
-from blogwriter.domain.ports import RenderedCarousel, RenderFailed, RenderService
+from blogwriter.domain.ports import RenderedCarousel, RenderedDiagram, RenderFailed, RenderService
 from blogwriter.domain.settings import BrandColors as KitColors
 from blogwriter.domain.settings import BrandKit
 from blogwriter.domain.testing import MemoryBlobStore, png_bytes, sample_document
@@ -26,6 +26,7 @@ from blogwriter.render import (
     DiagramLabelError,
     HeadshotError,
     LayoutOverflowError,
+    MermaidDiagram,
     MermaidError,
     OgImageSpec,
     OutputLimitError,
@@ -137,6 +138,20 @@ class RecordingRenderer(Renderer):
     ) -> bytes:
         self._enter("render_mermaid_png", brand)
         return png_bytes(width, 4)
+
+    @override
+    async def render_mermaid(
+        self,
+        source: str,
+        *,
+        brand: RenderBrand | None = None,
+        font_size: int = 16,
+        png_width: int | None = None,
+        measure: bool = True,
+    ) -> MermaidDiagram:
+        self._enter("render_mermaid", brand)
+        svg = '<svg xmlns="http://www.w3.org/2000/svg" width="1236" height="72"></svg>'
+        return MermaidDiagram(svg=svg, width=1236, height=72, warnings=(), label_px=16.0)
 
 
 def kit(**fields: object) -> BrandKit:
@@ -362,6 +377,21 @@ async def test_mermaid_svg_is_utf8_bytes_and_diagrams_need_no_author_name() -> N
     assert first is not None
     assert first.colors.ink == "#101820"
     assert second is None
+
+
+async def test_a_rendered_diagram_carries_its_size_and_label_size_on_a_phone() -> None:
+    renderer = RecordingRenderer()
+    adapter = RenderServiceAdapter(renderer)
+    diagram = await adapter.render_mermaid_diagram(MERMAID)
+    assert isinstance(diagram, RenderedDiagram)
+    assert diagram.svg.startswith(b"<svg")
+    assert (diagram.width, diagram.height, diagram.label_px) == (1236, 72, 16.0)
+    assert diagram.phone_label_px == 4.0  # 16 px scaled from 1,236 to 309 px
+    assert renderer.calls == ["render_mermaid"]
+    renderer.fail = MermaidError("invalid diagram: nope")
+    with pytest.raises(RenderFailed) as caught:
+        await adapter.render_mermaid_diagram(MERMAID)
+    assert caught.value.code == "mermaid_error"
 
 
 def test_the_adapter_reports_the_renderer_status() -> None:

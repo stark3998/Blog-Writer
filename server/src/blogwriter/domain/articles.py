@@ -57,6 +57,7 @@ __all__ = [
     "MAX_EMBEDDING_DIMENSIONS",
     "MAX_ILLUSTRATIONS",
     "MAX_ILLUSTRATION_ALT",
+    "MAX_ILLUSTRATION_CAPTION",
     "MAX_SEO_DESCRIPTION",
     "MAX_SEO_TITLE",
     "PUBLISHED_MARKER_NAME",
@@ -64,6 +65,7 @@ __all__ = [
     "Article",
     "ArticleMeta",
     "ArticleVersion",
+    "AssetCrop",
     "CalibrationFlags",
     "Clearance",
     "Correction",
@@ -346,12 +348,28 @@ class Correction(DomainModel):
     created_at: Timestamp
 
 
+type AssetCrop = Literal["16x9", "4x3", "1x1"]
+"""published-blogs ``assets[].crop``: the aspect ratio of a crop of the hero image."""
+
+
 class PublishedAsset(DomainModel):
-    """published-blogs ``assets[]``: a file the portfolio copies from Blob ``published``."""
+    """published-blogs ``assets[]``: a file the portfolio copies from Blob ``published``.
+
+    An AI illustration is published as renditions (``blogwriter.publish.renditions``): its
+    master with its size, narrower copies of it (``variant_of`` the master's path, ``srcset``
+    candidates) and, for the hero, aspect-ratio crops (``crop``, ``variant_of`` the hero's
+    path). Other assets carry none of these fields (left out when ``None``)."""
 
     path: str = Field(max_length=300, pattern=r"^/blog-media/")
     blob: str = Field(max_length=300)
     sha256: Sha256Hex
+    width: int | None = Field(default=None, ge=1, le=16_384, exclude_if=_is_none)
+    height: int | None = Field(default=None, ge=1, le=16_384, exclude_if=_is_none)
+    variant_of: str | None = Field(
+        default=None, max_length=300, pattern=r"^/blog-media/", exclude_if=_is_none
+    )
+    """The path of the asset this file is a rendition of (an asset of the same document)."""
+    crop: AssetCrop | None = Field(default=None, exclude_if=_is_none)
 
 
 class PublishState(DomainModel):
@@ -398,6 +416,8 @@ MAX_ILLUSTRATIONS: Final = 12
 """Candidates kept on an article (the oldest unused ones are dropped first)."""
 MAX_ILLUSTRATION_ALT: Final = 300
 """Longest alt text (the published ``heroImage.alt`` takes 300 characters)."""
+MAX_ILLUSTRATION_CAPTION: Final = 120
+"""Longest caption (one short line under the image)."""
 ILLUSTRATION_ID_PATTERN: Final = r"^ill-[0-9a-f]{16}$"
 
 
@@ -408,15 +428,25 @@ class Illustration(DomainModel):
     the hero: a candidate is not content. The owner edits ``alt_text``, discards it, makes it
     the hero (a ``hero_image`` media the publish job uses for ``heroImage``) or inserts it into
     the body as a normal Markdown image (versioned, so the approval covers it). ``media`` is the
-    re-encoded WebP (pixels only, metadata stripped) in Blob ``media`` under its content hash.
-    ``served_by`` lists the plan, generation and vision check calls; ``cost_usd`` is what
-    generating and checking this image cost (discarded attempts included).
+    re-encoded WebP (pixels only, metadata stripped) in Blob ``media`` under its content hash:
+    the master every published rendition is derived from. ``served_by`` lists the plan,
+    generation and vision check calls; ``cost_usd`` is what generating and checking this image
+    cost (discarded attempts included).
     """
 
     id: str = Field(pattern=ILLUSTRATION_ID_PATTERN)
     role: IllustrationRole
     media: MediaRef
+    original: MediaRef | None = None
+    """The provider's PNG exactly as it was generated (its metadata included), private in Blob
+    ``media`` and never published or shown: kept so the published renditions can be derived
+    again without loss and the image's provenance signed again. ``None`` for candidates made
+    before originals were kept."""
     alt_text: str = Field(min_length=1, max_length=MAX_ILLUSTRATION_ALT)
+    caption: str | None = Field(default=None, min_length=1, max_length=MAX_ILLUSTRATION_CAPTION)
+    """One line tying the image to the article (``plan.v2``; ``None`` for older candidates).
+    Inserting the image writes it into the Markdown image's title (``![alt](src "caption")``),
+    which the portfolio shows as the figure's caption; a hero's caption is only stored."""
     prompt_summary: str = Field(min_length=1, max_length=300)
     """What the image was asked to show (the planned concept), never the full prompt."""
     section: str | None = Field(default=None, max_length=200)

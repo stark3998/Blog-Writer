@@ -9,8 +9,9 @@ iframe whose CSP allows only ``img-src data:``, so after sanitizing:
   ``data:`` URIs; anything else (remote URLs, missing blobs, images over 2 MB, past the page
   budget) shows its alt text instead;
 - Mermaid diagrams are rendered by ``services.render`` (``render_mermaid_svg``) and inlined as
-  SVG ``data:`` URIs; without the render service, or when a render fails, the figure keeps the
-  escaped source the renderer wrote.
+  SVG ``data:`` URIs with the published page's alt text and caption (``title``), from
+  ``blogwriter.publish.diagram_text``; without the render service, or when a render fails, the
+  figure keeps the escaped source the renderer wrote.
 
 Only sanitized HTML is touched: ``src`` values are swapped for ``data:`` URIs built from our own
 bytes (base64), and an image that is not inlined becomes its escaped alt text. Rendering,
@@ -38,6 +39,7 @@ from blogwriter.core.logging import register_log_fields
 from blogwriter.domain.articles import ArticleMeta
 from blogwriter.domain.common import MediaRef
 from blogwriter.domain.ports import BlobNotFound, BlobStore, RenderFailed, RenderService
+from blogwriter.publish.diagram_text import DiagramText, diagram_text
 from blogwriter.publish.dialect import MAX_SOURCE_BYTES, SourceTooLargeError
 from blogwriter.publish.frontmatter import FrontmatterError
 from blogwriter.publish.renderer import TocEntry, diagram_id, render_article
@@ -71,8 +73,6 @@ _ATTRIBUTE_RE: Final = re.compile(r'\s+([a-z][a-z0-9-]*)(?:="([^"]*)")?')
 _FIGURE_RE: Final = re.compile(
     r'<figure class="mermaid" data-diagram="([0-9a-f]{64})">(.*?)</figure>', re.DOTALL
 )
-_ACC_TITLE_RE: Final = re.compile(r"^[ \t]*accTitle[ \t]*:[ \t]*(\S.*?)[ \t]*$", re.MULTILINE)
-_NOT_PLAIN_RE: Final = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029<]")
 
 _logger: Final = logging.getLogger("blogwriter.articles.preview")
 register_log_fields("article_id", "diagrams", "images")
@@ -188,25 +188,19 @@ def _inline_images(body: str, images: Mapping[str, tuple[str, bytes]]) -> str:
     return _IMG_TAG_RE.sub(swap, body)
 
 
-def diagram_alt(source: str) -> str:
-    """The diagram's alt text as the publish renderer writes it: Mermaid's ``accTitle`` or
-    ``Diagram``."""
-    match = _ACC_TITLE_RE.search(source)
-    if match is None:
-        return "Diagram"
-    title = _NOT_PLAIN_RE.sub(" ", match.group(1)).strip()
-    return title[:300] if title else "Diagram"
+def _inline_diagrams(body: str, diagrams: Mapping[str, tuple[DiagramText, bytes]]) -> str:
+    """Each rendered diagram as the published page shows it: an ``<img>`` with the diagram's
+    alt text and, when it has one, its caption as ``title``."""
 
-
-def _inline_diagrams(body: str, diagrams: Mapping[str, tuple[str, bytes]]) -> str:
     def swap(match: re.Match[str]) -> str:
         found = diagrams.get(match.group(1))
         if found is None:
             return match.group(0)
-        alt, svg = found
+        text, svg = found
+        caption = f' title="{html.escape(text.caption)}"' if text.caption else ""
         return (
             f'<figure class="mermaid" data-diagram="{match.group(1)}">'
-            f'<img src="{_data_uri(_SVG, svg)}" alt="{html.escape(alt)}"></figure>'
+            f'<img src="{_data_uri(_SVG, svg)}" alt="{html.escape(text.alt)}"{caption}></figure>'
         )
 
     return _FIGURE_RE.sub(swap, body)
@@ -236,7 +230,7 @@ class _Page:
     meta: ArticleMeta
     rendered: _Rendered
     images: Mapping[str, tuple[str, bytes]]
-    diagrams: Mapping[str, tuple[str, bytes]]
+    diagrams: Mapping[str, tuple[DiagramText, bytes]]
     hero: tuple[str, bytes, str] | None
     """content type, bytes, alt text."""
     version: int | None
@@ -341,8 +335,8 @@ async def _load_images(
 
 async def _render_diagrams(
     sources: Sequence[str], render: RenderService | None, *, article_id: str
-) -> dict[str, tuple[str, bytes]]:
-    rendered: dict[str, tuple[str, bytes]] = {}
+) -> dict[str, tuple[DiagramText, bytes]]:
+    rendered: dict[str, tuple[DiagramText, bytes]] = {}
     if render is None:
         return rendered
     for source in list(dict.fromkeys(sources))[:MAX_PREVIEW_DIAGRAMS]:
@@ -357,7 +351,7 @@ async def _render_diagrams(
                 continue
             _DIAGRAMS.put(key, svg)
         if len(svg) <= MAX_INLINE_IMAGE_BYTES:
-            rendered[key] = (diagram_alt(source), svg)
+            rendered[key] = (diagram_text(source), svg)
     return rendered
 
 

@@ -48,9 +48,10 @@ async def current(services: FakeServices, article_id: str) -> Stored[Article]:
 
 
 async def with_candidates(
-    services: FakeServices, article: Stored[Article], *colors: str
+    services: FakeServices, article: Stored[Article], *colors: str, caption: str | None = None
 ) -> tuple[Stored[Article], list[Illustration]]:
-    """``article`` with one stored, checked candidate per colour (the first is the hero)."""
+    """``article`` with one stored, checked candidate per colour (the first is the hero), each
+    with ``caption``."""
     assert services.blobs is not None
     candidates: list[Illustration] = []
     for index, color in enumerate(colors):
@@ -73,6 +74,7 @@ async def with_candidates(
                 role="hero" if index == 0 else "inline",
                 media=ref,
                 alt_text=f"Picture {index}: glass keys on teal",
+                caption=caption,
                 prompt_summary="Each tool call gets its own small key",
                 section=None if index == 0 else HEADINGS[1],
                 job_id="illustrations-test-1",
@@ -351,6 +353,46 @@ async def test_inserting_an_image_after_a_heading_is_a_versioned_body_change(
         headers=headers(after.etag),
     )
     assert problem(twice, 409)["code"] == "illustration_inserted"
+
+
+async def test_an_inserted_image_carries_its_caption_as_its_title(
+    client: httpx.AsyncClient, services: FakeServices, ready: Stored[Article]
+) -> None:
+    """The portfolio shows a titled image's title as its caption; the hero's caption is only
+    stored, and an alt text edit keeps the title."""
+    caption = 'Each call gets its own "key", never the whole ring.'
+    article, (hero, inline) = await with_candidates(
+        services, ready, "#335577", "#446688", caption=caption
+    )
+    chose = await client.post(
+        f"/api/articles/{article.doc.id}/images/{hero.id}/hero", headers=headers(article.etag)
+    )
+    response = await client.post(
+        f"/api/articles/{article.doc.id}/images/{inline.id}/insert",
+        json={"heading": HEADINGS[1]},
+        headers=headers(chose.json()["etag"]),
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["findings"] == []
+    src = f"/api/media/{inline.media.name}"
+    title = '"Each call gets its own \\"key\\", never the whole ring."'
+    doc = (await current(services, article.doc.id)).doc
+    assert f"## {HEADINGS[1]}\n\n![Picture 1: glass keys on teal]({src} {title})\n\n" in (
+        doc.markdown
+    )
+    assert doc.markdown.count(title) == 1  # the hero's (same) caption is not in the body
+    hero_media = doc.hero_media()
+    assert hero_media is not None
+    assert hero_media.alt_text == "Picture 0: glass keys on teal"
+
+    edited = await client.put(
+        f"/api/articles/{article.doc.id}/images/{inline.id}/alt",
+        json={"altText": "One key per call"},
+        headers=headers(response.json()["etag"]),
+    )
+    assert edited.status_code == 200, edited.text
+    doc = (await current(services, article.doc.id)).doc
+    assert f"![One key per call]({src} {title})" in doc.markdown
 
 
 async def test_inserting_needs_a_real_heading(

@@ -56,6 +56,13 @@ and when the two disagree the corpus wins. Fixtures come from the Phase 0 spike
    `published`, plus the SHA-256 of its bytes. The portfolio copies each blob to
    `public/blog-media/` and checks the hash. SVG assets are served from the site's origin, so the
    renderer must sanitize them (no script, no `foreignObject`, no event handlers, no external refs).
+   An asset may also give its `width` and `height` and say what it is a rendition of: `variantOf`
+   is the `path` of another asset of the same document (never itself a rendition) of which this
+   file is a narrower copy at the same aspect ratio, a `srcset` candidate; `crop` (`16x9`, `4x3`,
+   `1x1`) marks an aspect-ratio crop of `heroImage.url` (its `variantOf`), never a `srcset`
+   candidate. Both need `width` and `height`. The writer publishes AI illustrations this way (the
+   master that `heroImage` and `<img src>` use, then narrower copies and the hero's crops); a
+   reader that ignores the fields still copies and serves every file.
 9. **`ogImage` is a 1200x630 PNG.** LinkedIn and X cannot render SVG.
 10. **Size.** A document is at most 2,000,000 bytes of UTF-8 JSON (Cosmos caps items at 2 MiB, system
     properties included); `mdxContent` is at most 512 KiB.
@@ -75,7 +82,9 @@ property is.
 container; any error blocks the write. It runs the schema with format checking, then the invariants
 JSON Schema cannot express: id/slug, redirect target, timestamps (real dates, not in the future,
 ordered), corrections ordered and inside the publication window, series numbering, unique toc and
-citation ids, asset locations, media listed in `assets`, toc equal to the headings, `htmlContent`
+citation ids, asset locations, renditions (`variantOf` names another listed asset that is no
+rendition itself, a width variant is narrower than it at its aspect ratio within a pixel, a `crop`
+names `heroImage.url`), media listed in `assets`, toc equal to the headings, `htmlContent`
 a self-contained fragment inside the sanitizer profile (an independent audit with Python's
 `html.parser`), and the size limits. It raises `ContractUnavailableError` when these files are missing or malformed, so
 publishing fails closed. The server finds this directory by walking up from its package, or from
@@ -171,3 +180,11 @@ the two engines (2026-11-26).
 - 2026-11-30: optional `contentModifiedAt` on published documents (compatible change, still
   `schemaVersion` 2). The validator checks `publishedAt <= contentModifiedAt <= updatedAt`. Deploy
   the portfolio with its copy of this schema before the server that writes the field.
+- 2026-12-01: optional `width`, `height`, `variantOf` and `crop` on `assets[]` items, with
+  `dependentRequired` (`variantOf` needs `width` and `height`; `crop` needs `variantOf`, `width`
+  and `height`) (compatible change, still `schemaVersion` 2; invariant 8). AI illustrations are
+  published as a quality 78 WebP master plus narrower renditions (hero 640, 960 and 1200 px wide,
+  body images 480 and 768) and the hero's 16:9, 4:3 and 1:1 crops, every file tagged in XMP as
+  made by a trained model (IPTC `DigitalSourceType` `trainedAlgorithmicMedia`). The validator
+  checks the renditions. Deploy the portfolio with its copy of this schema before the server
+  that writes the fields: today's reader rejects them as unknown properties.

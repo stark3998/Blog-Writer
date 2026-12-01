@@ -16,6 +16,7 @@ dependencies = [
     "cryptography==50.0.2",
     "fastapi==0.165.0",
     "feedparser==6.0.14",
+    "fonttools[woff]==4.69.1", # subsets the fonts diagrams embed (WOFF2 needs brotli)
     "httpx==0.28.1",
     "httpx2==2.16.2",
     "jinja2==3.1.6",

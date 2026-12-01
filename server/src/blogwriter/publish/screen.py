@@ -12,15 +12,16 @@ previewing re-check the current blocklist on what actually ships. It is determin
   step of ``publish.article`` screen it (``check_texts``: ``BlocklistNotConfigured`` when the
   owner never saved the list, ``ConfidentialText`` on a hit).
 - :func:`document_texts`: every text value of a built published-blogs document (the HTML as
-  text), screened right before the ``upsert`` writes it (the brief's citation titles and
-  publishers ship there too).
+  text, plus the ``alt`` and ``title`` attribute texts it carries, such as a diagram's alt text
+  and caption, which are derived at render time), screened right before the ``upsert`` writes
+  it (the brief's citation titles and publishers ship there too).
 - :func:`cleared_title`: an article title for a push notice only when the current blocklist
   clears it (else the notice names no title).
 - :func:`search_topic_findings`: the employer policy's forbidden topics in the search title and
   description, which are not content (an edit after the gates ran leaves the report valid):
-  approving and the in-place refresh of a live article's search metadata refuse them (422
-  ``forbidden_topic``) and the ``check`` step holds (``forbidden_topic``), unless the owner's
-  override of gate 3 acknowledged that topic (:func:`acknowledged_topics`).
+  approving and the in-place refresh of a live article's search metadata (or hero alt text)
+  refuse them (422 ``forbidden_topic``) and the ``check`` step holds (``forbidden_topic``),
+  unless the owner's override of gate 3 acknowledged that topic (:func:`acknowledged_topics`).
 """
 
 from __future__ import annotations
@@ -57,6 +58,9 @@ FORBIDDEN_TOPIC_PROBLEM: Final = "forbidden_topic"
 metadata (:func:`search_topic_findings`)."""
 
 _TAG_RE: Final = re.compile(r"<[^>]*>")
+#: ``alt="..."`` / ``title="..."`` in sanitized HTML (nh3 double-quotes every attribute value
+#: and escapes the quotes in it).
+_TEXT_ATTRIBUTE_RE: Final = re.compile(r'\s(alt|title)="([^"]*)"')
 _SKIPPED_KEYS: Final = frozenset({"htmlContent"})
 
 
@@ -158,20 +162,27 @@ def search_topic_findings(
     return found
 
 
-def forbidden_topic_problem(findings: Mapping[str, Sequence[Finding]]) -> ProblemError:
+def forbidden_topic_problem(
+    findings: Mapping[str, Sequence[Finding]],
+    *,
+    what: str = "The search title or description",
+    plural: bool = False,
+) -> ProblemError:
     """422 ``forbidden_topic``: the findings by field (``meta.seoTitle``,
-    ``meta.seoDescription``), topic numbers only, as ``confidential_text`` reports them."""
+    ``meta.seoDescription``, ``heroAlt``), topic numbers only, as ``confidential_text`` reports
+    them. ``what`` names the text in the detail (``plural`` when it names more than one)."""
     items: list[JsonValue] = [
         {"field": name, **finding.model_dump(mode="json", exclude_none=True)}
         for name, found in findings.items()
         for finding in found
     ]
+    touches, them = ("touch", "them") if plural else ("touches", "it")
     return ProblemError(
         422,
         code=FORBIDDEN_TOPIC_PROBLEM,
         detail=(
-            "The search title or description touches a topic your employer policy forbids. "
-            "Change it, or run the gates and override Confidentiality with a reason."
+            f"{what} {touches} a topic your employer policy forbids. "
+            f"Change {them}, or run the gates and override Confidentiality with a reason."
         ),
         extensions={"findings": items},
     )
@@ -193,9 +204,27 @@ def _collect(value: object, path: str, out: dict[str, str]) -> None:
             _collect(item, f"{path}[{index}]", out)
 
 
+def _attribute_texts(fragment: str) -> dict[str, str]:
+    """The ``alt`` and ``title`` texts in ``fragment`` (``htmlContent.alt[0]``...), entities
+    decoded: dropping the tags drops them, yet they ship and readers hear or see them (image alt
+    text, a diagram's caption). Matched anywhere, so text that merely looks like an attribute is
+    screened too (it ships as well)."""
+    out: dict[str, str] = {}
+    counts = {"alt": 0, "title": 0}
+    for match in _TEXT_ATTRIBUTE_RE.finditer(fragment):
+        name = match.group(1)
+        value = html.unescape(match.group(2))
+        if value:
+            out[f"htmlContent.{name}[{counts[name]}]"] = value
+            counts[name] += 1
+    return out
+
+
 def document_texts(doc: Mapping[str, object]) -> dict[str, str]:
     """Every text value of a published-blogs document by JSON path, ``htmlContent`` as plain
-    text (tags dropped, entities decoded), so markup never reads as a term."""
+    text (tags dropped, entities decoded), so markup never reads as a term, and the ``alt``
+    and ``title`` attribute texts of its tags (``htmlContent.alt[n]``, ``htmlContent.title[n]``).
+    """
     out: dict[str, str] = {}
     for key, value in doc.items():
         if key in _SKIPPED_KEYS:
@@ -204,6 +233,7 @@ def document_texts(doc: Mapping[str, object]) -> dict[str, str]:
     content = doc.get("htmlContent")
     if isinstance(content, str) and content:
         out["htmlContent"] = _html_text(content)
+        out.update(_attribute_texts(content))
     return out
 
 

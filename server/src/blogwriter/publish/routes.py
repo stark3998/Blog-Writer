@@ -9,6 +9,7 @@
 | POST | ``/staging-preview`` | 202 ``{jobId}``; 503 ``portfolio_not_configured`` |
 | GET | ``/publish-status`` | ``PublishStatusOut`` (no writes) |
 | PATCH | ``/published-meta`` | ``PublishedMetaIn``, If-Match; ``PublishedMetaOut``; live only |
+| POST | ``/rerender`` | ``RerenderIn?``, If-Match; 202 ``{jobId}``; live and in sync only |
 
 ``overrideRateLimit`` (approve and publish-now) lifts the publish job's limit of new articles in
 7 days for that one publish. ``minor`` is stored on the article (``publish.minor``): a
@@ -16,8 +17,8 @@ publish-now that leaves it out keeps the approval's choice (a scheduled correcti
 a retry after a failed publish).
 
 Errors go through ``articles.article_problems()`` (store, transition and article errors, 412
-with ``current``) plus the publish codes raised in :mod:`blogwriter.publish.approval` and
-:mod:`blogwriter.publish.metadata`.
+with ``current``) plus the publish codes raised in :mod:`blogwriter.publish.approval`,
+:mod:`blogwriter.publish.metadata` and :mod:`blogwriter.publish.rerender`.
 """
 
 from __future__ import annotations
@@ -44,8 +45,10 @@ from blogwriter.publish.models import (
     PublishedMetaOut,
     PublishNowIn,
     PublishStatusOut,
+    RerenderIn,
 )
 from blogwriter.publish.portfolio import PortfolioClient
+from blogwriter.publish.rerender import start_rerender
 from blogwriter.publish.settings import PublishSettings, publish_settings
 from blogwriter.publish.site import LocalSiteClient
 
@@ -140,5 +143,22 @@ def get_router(
         if result.article.etag is not None:
             response.headers["ETag"] = result.article.etag
         return result
+
+    @router.post("/{article_id}/rerender", status_code=202)
+    async def rerender(
+        article_id: str,
+        services: ServicesDep,
+        if_match: IfMatch,
+        body: RerenderIn | None = None,
+    ) -> JobAccepted:
+        with article_problems():
+            job_id = await start_rerender(
+                services,
+                article_id,
+                if_match=if_match,
+                dry_run=body.dry_run if body is not None else False,
+                settings=settings(),
+            )
+        return JobAccepted(job_id=job_id)
 
     return router

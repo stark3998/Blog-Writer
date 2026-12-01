@@ -5,11 +5,13 @@ the ``illustrations.generate`` job plans them with Sol from the article's **publ
 the pillar's art brief (:mod:`.briefs`), generates them on the image resource, checks each one
 with a vision call ("media matches text": the concept, no text, no logos or branding, no
 recognisable person, nothing unsafe) on the stored bytes, keeps the survivors (re-encoded as
-WebP, metadata stripped) in Blob ``media`` under their content hash and attaches them to the
-article as candidates (``Article.illustrations``). The owner then makes one the hero, inserts
-one after a heading, edits alt text or discards candidates (:mod:`.routes`, through the
-articles API). Publishing copies the hero and every inserted image to ``published/<slug>/``
-like any other article image.
+WebP, metadata stripped; the provider's PNG kept privately beside each) in Blob ``media`` under
+their content hash and attaches them to the article as candidates (``Article.illustrations``,
+with alt text and a caption). The owner then makes one the hero, inserts one after a heading
+(its caption becomes the image's title), edits alt text or discards candidates
+(:mod:`.routes`, through the articles API). Publishing encodes the hero and every inserted
+image as renditions in ``published/<slug>/`` (``blogwriter.publish.renditions``: a smaller
+master, narrower copies, the hero's crops, each tagged as AI-made in XMP).
 
 Wiring (``blogwriter.main``): :func:`get_router`, :func:`register_jobs`,
 :func:`schedule_entries` (none: content work starts from owner actions only). Settings: the AI

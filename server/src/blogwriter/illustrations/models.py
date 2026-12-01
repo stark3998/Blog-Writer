@@ -14,7 +14,12 @@ from typing import Literal
 from pydantic import Field
 
 from blogwriter.domain.api import ApiModel, Versioned
-from blogwriter.domain.articles import MAX_ILLUSTRATION_ALT, Article, IllustrationRole
+from blogwriter.domain.articles import (
+    MAX_ILLUSTRATION_ALT,
+    MAX_ILLUSTRATION_CAPTION,
+    Article,
+    IllustrationRole,
+)
 from blogwriter.domain.common import ServedByRecord
 
 __all__ = [
@@ -89,8 +94,13 @@ class BriefOut(ApiModel):
         "materials, light and mood, in the art brief's style and palette. No text in the image."
     )
     alt_text: str = Field(
-        description="One plain sentence describing what the image shows for a reader who cannot "
-        "see it, under 200 characters."
+        description="One plain sentence for a reader who cannot see the image: first what it "
+        "conveys about the article's idea, then what it shows. Under 200 characters; never "
+        'starts with "Image of".'
+    )
+    caption: str = Field(
+        description="One short plain sentence shown under the image that ties it to the "
+        "article's point, under 120 characters."
     )
 
 
@@ -159,6 +169,8 @@ class PlannedImage(ApiModel):
     retry_prompt: str = Field(min_length=1, max_length=4000)
     """The adjusted prompt of the one automatic retry (simpler, more abstract)."""
     alt_text: str = Field(min_length=1, max_length=MAX_ILLUSTRATION_ALT)
+    caption: str | None = Field(default=None, min_length=1, max_length=MAX_ILLUSTRATION_CAPTION)
+    """``None`` in plans made before captions (``plan.v1``) or when the plan wrote none."""
     section: str | None = Field(default=None, max_length=200)
 
 
@@ -179,6 +191,10 @@ class StoredBlob(ApiModel):
     width: int = Field(ge=1)
     height: int = Field(ge=1)
     content_type: Literal["image/png", "image/jpeg", "image/webp"]
+    original: StoredBlob | None = None
+    """The provider's PNG, stored unchanged next to it (private; kept and discarded with the
+    image). ``None`` in states checkpointed before originals were kept, or when storing it
+    failed (best effort: the image is kept without one)."""
 
 
 class ImageState(ApiModel):
@@ -192,7 +208,8 @@ class ImageState(ApiModel):
     phase: ImagePhase = "new"
     blob: StoredBlob | None = None
     discarded: list[str] = Field(default_factory=list[str])
-    """Blob names of images that failed their check (deleted by the ``store`` step)."""
+    """Blob names of images that failed their check and of their originals (deleted by the
+    ``store`` step)."""
     reasons: list[str] = Field(default_factory=list[str])
     """Why attempts failed (``content_filter``, ``legible_text``, ``interrupted``...)."""
     served_by: list[ServedByRecord] = Field(default_factory=list[ServedByRecord])

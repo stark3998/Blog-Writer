@@ -24,9 +24,10 @@ from blogwriter.ai.types import ImagePart, ImageRequest, Sensitivity, Task
 from blogwriter.articles import link_illustration_job
 from blogwriter.domain.articles import Article, Illustration
 from blogwriter.domain.base import sha256_hex
-from blogwriter.domain.common import ServedByRecord
+from blogwriter.domain.common import BlobContainer, ServedByRecord
 from blogwriter.domain.docstore import Stored, read_doc, update_doc, update_singleton
 from blogwriter.domain.jobtypes import ILLUSTRATIONS_GENERATE, IllustrationsInput
+from blogwriter.domain.ports import BlobInfo
 from blogwriter.domain.settings import ModelPreferences
 from blogwriter.domain.testing import (
     SAMPLE_NOW,
@@ -39,6 +40,7 @@ from blogwriter.illustrations.briefs import IMAGE_RULES, load_subject, shape_pla
 from blogwriter.illustrations.models import (
     IllustrationJobState,
     ImageState,
+    PlanOut,
     PlanState,
     StoredBlob,
     VerdictOut,
@@ -66,7 +68,7 @@ from blogwriter.illustrations.testing import (
 )
 from blogwriter.jobs import Job
 from blogwriter.pipeline.testing import rewind, running, start_at, wait_job
-from blogwriter.storage import store_media
+from blogwriter.storage import StorageUnavailable, store_media
 
 DONE = {"succeeded", "failed", "quarantined"}
 COLORS = ("#335577", "#446688", "#557799", "#668800", "#779911")
@@ -142,6 +144,17 @@ def stored_sha(original: bytes) -> str:
     return sha256_hex(data)
 
 
+def blob_names(item: Illustration) -> set[str]:
+    """The blobs a candidate holds: its stored WebP and the provider's PNG beside it."""
+    assert item.original is not None
+    return {item.media.name, item.original.name}
+
+
+def original_name(article: Article, original: bytes) -> str:
+    """Where the job keeps the provider's PNG ``original``, unchanged."""
+    return f"articles/{article.id}/{sha256_hex(original)}.png"
+
+
 def output(job: Job, step: str) -> Any:
     state = job.step(step)
     assert state is not None
@@ -175,6 +188,9 @@ async def test_a_hero_and_two_inline_illustrations_are_attached_without_touching
     assert doc.media == ready.doc.media  # the hero is the owner's choice, never the job's
     assert [item.role for item in doc.illustrations] == ["hero", "inline", "inline"]
     assert [item.section for item in doc.illustrations] == [None, HEADINGS[0], HEADINGS[1]]
+    planned = plan_reply(3).illustrations
+    assert [item.caption for item in doc.illustrations] == [brief.caption for brief in planned]
+    assert [item.alt_text for item in doc.illustrations] == [brief.alt_text for brief in planned]
     stored = media_blobs(services, doc)
     for item, original in zip(doc.illustrations, originals, strict=True):
         data = stored[item.media.name]
@@ -193,10 +209,20 @@ async def test_a_hero_and_two_inline_illustrations_are_attached_without_touching
             "illustrations_generate",
             "illustrations_check",
         ]
+        assert item.served_by[0].prompt_version == "plan.v2"
         assert item.served_by[1].task == "image"
         assert item.served_by[2].prompt_version == "check.v1"
         assert item.cost_usd == pytest.approx(0.25 + 0.01)
-    assert len(stored) == 3  # nothing else was stored for the article
+        # The provider's PNG is kept unchanged beside it: private, never the image shown.
+        kept = item.original
+        assert kept is not None
+        assert kept.name == original_name(doc, original)
+        assert stored[kept.name] == original
+        assert (kept.sha256, kept.size_bytes) == (sha256_hex(original), len(original))
+        assert (kept.container, kept.content_type) == ("media", "image/png")
+        assert (kept.width, kept.height) == (48, 32)
+        assert kept.alt_text is None
+    assert len(stored) == 6  # nothing else was stored for the article
     calls = ai.image_calls
     assert [call.request.size for call in calls] == ["1536x1024", "1024x1024", "1024x1024"]
     for call in calls:
@@ -266,12 +292,18 @@ async def test_the_stored_image_keeps_only_its_pixels(
     _, _, job_id = await start(services, ready, count=1)
     job = await run_until_done(services, job_id)
     assert job.status == "succeeded", job.error
-    (data,) = media_blobs(services, ready.doc).values()
+    (candidate,) = (await article_of(services, ready.doc.id)).illustrations
+    stored = media_blobs(services, ready.doc)
+    data = stored[candidate.media.name]
     assert METADATA_MARKER.encode() not in data
     assert webp_chunks(data).isdisjoint({b"EXIF", b"XMP ", b"ICCP"})
     for chunk in (b"tEXt", b"iTXt", b"zTXt", b"eXIf", b"iCCP"):
         assert chunk not in data
     assert close_pixels(data, original)
+    # Only the private original keeps the provider's file as it came, metadata included.
+    assert candidate.original is not None
+    assert stored[candidate.original.name] == original
+    assert set(stored) == blob_names(candidate)
     # The check saw exactly the bytes that are stored (and published).
     (check,) = ai.calls_for(Task.FACT_CHECK)
     parts = [part for part in check.request.messages[0].parts if isinstance(part, ImagePart)]
@@ -318,7 +350,8 @@ async def test_a_failed_check_discards_the_image_and_retries_once_with_a_simpler
     doc = await article_of(services, ready.doc.id)
     (candidate,) = doc.illustrations
     assert candidate.media.sha256 == stored_sha(second)
-    assert list(media_blobs(services, doc)) == [candidate.media.name]  # the first is gone
+    assert set(media_blobs(services, doc)) == blob_names(candidate)  # the first is gone
+    assert original_name(doc, first) not in media_blobs(services, doc)  # with its original
     initial, retry = (call.request.prompt for call in ai.image_calls)
     assert retry.startswith("Second attempt")
     assert initial in retry  # the same picture, simpler: the planned prompt follows
@@ -361,9 +394,10 @@ async def test_an_image_failing_twice_is_dropped_and_the_others_kept(
     assert kept.role == "inline"
     assert kept.media.sha256 == stored_sha(inline)
     names = set(media_blobs(services, doc))
-    assert names == {kept.media.name}
+    assert names == blob_names(kept)
     for discarded in (hero_first, hero_retry):
         assert f"articles/{doc.id}/{stored_sha(discarded)}.webp" not in names
+        assert original_name(doc, discarded) not in names
 
 
 async def test_when_nothing_passes_the_job_fails_and_keeps_nothing(
@@ -440,7 +474,7 @@ async def test_a_refused_or_unreadable_verdict_fails_closed(
     (candidate,) = doc.illustrations
     assert candidate.media.sha256 == stored_sha(second)  # the unchecked image was not kept
     assert stored_sha(first) != candidate.media.sha256
-    assert list(media_blobs(services, doc)) == [candidate.media.name]
+    assert set(media_blobs(services, doc)) == blob_names(candidate)
     assert len(ai.image_calls) == 2
 
 
@@ -629,6 +663,97 @@ async def test_a_crash_after_generation_checks_again_without_generating(
     assert [item.media.name for item in doc.illustrations] == [blob.name for blob in blobs]
 
 
+async def test_a_lost_original_never_costs_its_checked_image(
+    services: FakeServices, ai: ScriptedModelRunner, ready: Stored[Article]
+) -> None:
+    """The original only serves a later re-derivation: a checked image whose original blob is
+    gone (or one checkpointed before originals were kept) is attached without one."""
+    job_id = f"illustrations-{ready.doc.id}-lost"
+    await linked(services, ready, job_id)
+    plan = await plan_output(services, ready.doc, count=2)
+    gone = await stored_blob(services, ready.doc.id, generated_png(COLORS[0]))
+    gone = gone.model_copy(
+        update={
+            "original": StoredBlob(
+                name=f"articles/{ready.doc.id}/{'0' * 64}.png",
+                sha256="0" * 64,
+                size_bytes=10,
+                width=48,
+                height=32,
+                content_type="image/png",
+            )
+        }
+    )
+    older = await stored_blob(services, ready.doc.id, generated_png(COLORS[1]))
+    generated = IllustrationJobState(
+        images=[
+            ImageState(index=0, calls=1, phase="stored", blob=gone),
+            ImageState(index=1, calls=1, phase="stored", blob=older),
+        ]
+    ).model_dump(mode="json", by_alias=True)
+    registry = illustrations_registry()
+    await start_at(
+        services,
+        ILLUSTRATIONS_GENERATE,
+        payload(ready.doc.id, 2),
+        job_id=job_id,
+        step="check",
+        registry=registry,
+        outputs={"plan": plan, "generate": generated},
+    )
+    ai.add(Task.FACT_CHECK, verdict(), verdict())
+    async with running(services, registry):
+        job = await wait_job(services, job_id, DONE)
+    assert job.status == "succeeded", job.error
+    doc = await article_of(services, ready.doc.id)
+    assert [item.media.name for item in doc.illustrations] == [gone.name, older.name]
+    assert [item.original for item in doc.illustrations] == [None, None]
+    assert output(job, "attach") == {"attached": 2, "dropped": 0, "reasons": []}
+
+
+async def test_an_original_that_cannot_be_stored_never_costs_its_image(
+    services: FakeServices,
+    ai: ScriptedModelRunner,
+    ready: Stored[Article],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Keeping the provider's PNG is best effort: a Blob failure on that second write keeps the
+    stored image (checked and attached without an original), and nothing is generated again."""
+    assert services.blobs is not None
+    blobs = services.blobs
+    real_put = blobs.put
+
+    async def originals_fail(
+        container: BlobContainer,
+        name: str,
+        data: bytes,
+        *,
+        content_type: str,
+        overwrite: bool = False,
+    ) -> BlobInfo:
+        if container == "media" and content_type == "image/png":
+            raise StorageUnavailable("throttled", status=503)
+        return await real_put(container, name, data, content_type=content_type, overwrite=overwrite)
+
+    monkeypatch.setattr(blobs, "put", originals_fail)
+    ai.add(Task.PLAN, plan_reply(1))
+    (original,) = script_images(ai, COLORS[0])
+    ai.add(Task.FACT_CHECK, verdict())
+    _, _, job_id = await start(services, ready, count=1)
+    job = await run_until_done(services, job_id)
+    assert job.status == "succeeded", job.error
+    (candidate,) = (await article_of(services, ready.doc.id)).illustrations
+    assert candidate.original is None
+    assert candidate.media.sha256 == stored_sha(original)
+    assert set(media_blobs(services, ready.doc)) == {candidate.media.name}  # no PNG kept
+    assert len(ai.image_calls) == 1  # the image was not paid for twice
+    generate = job.step("generate")
+    assert generate is not None
+    assert generate.runs == 1
+    assert "illustration_original_not_stored" in [record.getMessage() for record in caplog.records]
+
+
 async def test_an_image_lost_to_crashes_too_often_is_dropped_without_another_call(
     services: FakeServices, ai: ScriptedModelRunner, ready: Stored[Article]
 ) -> None:
@@ -751,6 +876,23 @@ async def test_a_blocklisted_heading_stops_the_job_before_any_model_call(
     assert job.error.code == "blocklist_hit"
     assert ai.calls == []
     assert ai.image_calls == []
+
+
+@pytest.mark.parametrize("field", ["alt_text", "caption"])
+async def test_a_blocklisted_word_in_the_planned_alt_text_or_caption_stops_the_job(
+    services: FakeServices, ai: ScriptedModelRunner, ready: Stored[Article], field: str
+) -> None:
+    plan = plan_reply(1)
+    (hero,) = plan.illustrations
+    written = hero.model_copy(update={field: "Keys cut for the Fabrikam gateway, one per call."})
+    ai.add(Task.PLAN, PlanOut(illustrations=[written]))
+    _, _, job_id = await start(services, ready, count=1)
+    job = await run_until_done(services, job_id)
+    assert job.status == "failed"
+    assert job.error is not None
+    assert job.error.code == "blocklist_hit"
+    assert ai.image_calls == []  # nothing was drawn, nothing reached the article
+    assert (await article_of(services, ready.doc.id)).illustrations == []
 
 
 async def test_switching_images_off_mid_run_fails_closed(

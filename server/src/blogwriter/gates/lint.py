@@ -12,7 +12,8 @@ a report keeps the search warnings of its run; the live lint shows the current o
 
 Network part (:func:`network_findings`): every distinct https link and image is fetched with
 the egress helper (at most ``BW_GATES_MAX_LINKS_CHECKED``; GET, small byte cap) and every
-Mermaid fence is rendered with ``services.render.render_mermaid_svg``.
+Mermaid fence is rendered with ``services.render.render_mermaid_diagram`` (the SVG the article
+shows, with its measured label size in the narrowest article column, a phone's).
 
 =======================  ========  ===============================================================
 code                     blocks    when
@@ -23,6 +24,8 @@ publish lint codes       errors    ``lint_article`` (``raw-html``, ``citation-un
 ``frontmatter-invalid``  hard      a frontmatter value the dialect refuses
 ``diagram-failed``       hard      a Mermaid fence that does not render
 ``diagram-unchecked``    hard      diagrams but no render service
+``diagram-too-wide``     no        labels under 12 px once the diagram is scaled into a phone's
+                                   column (309 px)
 ``link-blocked``         hard      the egress policy refuses the address
 ``link-broken``          yes       HTTP 4xx/5xx
 ``link-unreachable``     yes       timeout, DNS, TLS or connection failure
@@ -62,6 +65,7 @@ from blogwriter.publish.links import site_links
 from blogwriter.publish.lint import lint_article, lint_search_meta
 
 __all__ = [
+    "DIAGRAM_MIN_PHONE_LABEL_PX",
     "LINK_PROBE_BYTES",
     "dialect_findings",
     "network_findings",
@@ -71,6 +75,10 @@ __all__ = [
 
 LINK_PROBE_BYTES: Final = 256 * 1024
 """Enough to see a status; a larger body still proves the link resolves."""
+DIAGRAM_MIN_PHONE_LABEL_PX: Final = 12.0
+"""Diagram labels smaller than this on a phone (``diagram-too-wide``) are hard to read. The
+renderer turns an article's sideways flowchart top to bottom below the same size
+(``render.mermaid.MIN_PHONE_LABEL_PX``) when that reads larger."""
 _LINK_CONCURRENCY: Final = 4
 _ESCAPED_CITATION_RE: Final = re.compile(r"\\\[\^[^\]\s\\]+\\\]")
 
@@ -294,12 +302,31 @@ async def _diagram_findings(text: ArticleText, *, render: RenderService | None) 
     findings: list[Finding] = []
     for diagram in diagrams:
         try:
-            await render.render_mermaid_svg(diagram.source)
+            rendered = await render.render_mermaid_diagram(diagram.source)
         except RenderFailed as exc:
             findings.append(_diagram_failed(diagram.start, diagram.end, exc.code))
         except Exception:  # any failure to render is a failing diagram
             findings.append(_diagram_failed(diagram.start, diagram.end, "error"))
+        else:
+            label_px = rendered.phone_label_px
+            if label_px is not None and label_px < DIAGRAM_MIN_PHONE_LABEL_PX:
+                findings.append(_diagram_too_wide(diagram.start, diagram.end, label_px))
     return findings
+
+
+def _diagram_too_wide(start: int, end: int, label_px: float) -> Finding:
+    return Finding(
+        code="diagram-too-wide",
+        severity="warn",
+        message=(
+            f"On a phone this diagram's labels shrink to {label_px:.1f} px (below "
+            f"{DIAGRAM_MIN_PHONE_LABEL_PX:g} px is hard to read). Draw it top to bottom "
+            "(flowchart TD) with at most two boxes side by side and shorter labels, or split it."
+        ),
+        start=start,
+        end=end,
+        overridable=True,
+    )
 
 
 def _diagram_failed(start: int, end: int, code: str) -> Finding:

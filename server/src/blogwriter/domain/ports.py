@@ -88,6 +88,7 @@ __all__ = [
     "RenderFailed",
     "RenderService",
     "RenderedCarousel",
+    "RenderedDiagram",
     "ScheduleEntry",
     "ScheduleProvider",
     "ScheduleSeeder",
@@ -358,6 +359,20 @@ class RenderedCarousel:
         return len(self.pages)
 
 
+@dataclass(frozen=True, slots=True)
+class RenderedDiagram:
+    """``blogwriter.render.MermaidDiagram`` in domain terms: the SVG an article shows (the
+    same bytes as ``render_mermaid_svg``) and how legible it is."""
+
+    svg: bytes = field(repr=False)
+    width: int
+    height: int
+    label_px: float | None
+    """The smallest rendered text size at the intrinsic size (CSS px), ``None`` without text."""
+    phone_label_px: float | None
+    """The same in the narrowest article column (a phone): scaled down to fit, never up."""
+
+
 class RenderService(Protocol):
     """Isolated Chromium rendering (adapter over ``blogwriter.render``). Concurrency 1; calls
     may take seconds.
@@ -367,6 +382,8 @@ class RenderService(Protocol):
     it to ``RenderBrand`` (``author_name`` -> ``name_mark``, headshot bytes from Blob) and raises
     :class:`RenderFailed` ``brand_incomplete`` without an author name. ``disclaimer`` is the
     employer policy's short footer. Invalid specs raise :class:`RenderFailed` ``invalid_spec``.
+    ``render_mermaid_diagram`` is ``render_mermaid_svg`` with the size and the label size (the
+    lint gate's legibility check).
     """
 
     async def render_carousel(
@@ -391,6 +408,10 @@ class RenderService(Protocol):
     ) -> bytes: ...
 
     async def render_mermaid_svg(self, source: str, brand: BrandKit | None = None) -> bytes: ...
+
+    async def render_mermaid_diagram(
+        self, source: str, brand: BrandKit | None = None
+    ) -> RenderedDiagram: ...
 
     async def render_mermaid_png(
         self, source: str, width: int, brand: BrandKit | None = None

@@ -18,8 +18,10 @@ from typing import Final
 
 __all__ = ["CHECK", "PLAN", "PROMPT_NAMES", "Prompt", "fenced", "load_prompt"]
 
-PLAN: Final = "plan.v1"
-"""The illustration plan (``Task.PLAN``, public data)."""
+PLAN: Final = "plan.v2"
+"""The illustration plan (``Task.PLAN``, public data). ``plan.v2`` asks for alt text that says
+what the image conveys before what it shows, and a caption; ``plan.v1`` stays shipped (older
+candidates' ``promptVersion`` names it)."""
 CHECK: Final = "check.v1"
 """The "media matches text" vision check (``Task.FACT_CHECK``, public data and the image)."""
 PROMPT_NAMES: Final = (PLAN, CHECK)

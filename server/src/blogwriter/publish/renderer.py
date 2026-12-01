@@ -9,8 +9,11 @@ plus the rendering contract of ``docs/v2/article-dialect.md`` section 7:
   the table of contents;
 - ``<pre class="highlight"><code class="language-x">`` with Pygments token classes;
 - Mermaid fences: with a ``diagram_url`` hook, ``<figure class="mermaid" data-diagram="<sha256>">``
-  around an ``<img>`` whose ``src`` is the URL the hook returns for the diagram's source; without
-  one, the same figure around the escaped source (``<pre class="mermaid-source">``);
+  around an ``<img>`` whose ``src`` is the URL the hook returns for the diagram's source, whose
+  ``alt`` is the diagram's ``accTitle`` (else a description derived from its nodes and edges)
+  and whose ``title`` is its ``accDescr`` (the portfolio shows it as the figure's caption; no
+  ``title`` without one), see :mod:`.diagram_text`; without a hook, the same figure around the
+  escaped source (``<pre class="mermaid-source">``);
 - ``<aside class="callout callout-note|tip|warning">``;
 - citations as numbered footnote references with a ``<section class="footnotes">`` at the end;
 - images get ``width``/``height`` from the asset manifest (``image_sizes``);
@@ -29,7 +32,6 @@ from __future__ import annotations
 
 import hashlib
 import math
-import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
@@ -47,6 +49,7 @@ from pygments.lexer import Lexer
 from pygments.lexers import get_lexer_by_name  # pyright: ignore[reportUnknownVariableType]
 from pygments.util import ClassNotFound
 
+from .diagram_text import DEFAULT_DIAGRAM_ALT, diagram_text
 from .dialect import (
     CALLOUT_TYPES,
     LANGUAGE_RE,
@@ -77,9 +80,6 @@ __all__ = [
 ]
 
 WORDS_PER_MINUTE: Final = 230
-DEFAULT_DIAGRAM_ALT: Final = "Diagram"
-_ACC_TITLE_RE: Final = re.compile(r"^[ \t]*accTitle[ \t]*:[ \t]*(\S.*?)[ \t]*$", re.MULTILINE)
-_PLAIN_ALT_RE: Final = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029<]")
 
 type DiagramUrl = Callable[[str], str]
 """Maps a Mermaid diagram's source to the URL of its rendered image (for example
@@ -304,20 +304,13 @@ def _render_diagram(source: str, env: EnvType) -> str:
         raise DiagramUrlError("diagram_url returned a URL outside the sanitizer profile's src rule")
     size = _image_size(env, url)
     dimensions = f' width="{size[0]}" height="{size[1]}"' if size is not None else ""
+    text = diagram_text(source)
+    caption = f' title="{escapeHtml(text.caption)}"' if text.caption else ""
     return (
         f'<figure class="mermaid" data-diagram="{digest}">'
-        f'<img src="{escapeHtml(url)}" alt="{escapeHtml(_diagram_alt(source))}"{dimensions}>'
+        f'<img src="{escapeHtml(url)}" alt="{escapeHtml(text.alt)}"{caption}{dimensions}>'
         "</figure>\n"
     )
-
-
-def _diagram_alt(source: str) -> str:
-    """Mermaid's own accessible title (``accTitle: ...``) when the diagram has one."""
-    match = _ACC_TITLE_RE.search(source)
-    if match is None:
-        return DEFAULT_DIAGRAM_ALT
-    title = _PLAIN_ALT_RE.sub(" ", match.group(1)).strip()
-    return title[:300] if title else DEFAULT_DIAGRAM_ALT
 
 
 def _render_code_block(

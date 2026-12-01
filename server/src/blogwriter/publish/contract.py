@@ -11,7 +11,9 @@ the portfolio (see ``contracts/README.md``):
 Schema cannot express: ``id == slug``, redirect rules, no timestamp in the future, real calendar
 dates, ``publishedAt <= contentModifiedAt <= updatedAt``, ``series.total >= series.part``,
 unique ``toc``/``citations`` ids, ordered corrections,
-asset locations, every site-relative media reference listed in ``assets``, ``toc`` equal to the
+asset locations, renditions (``variantOf`` names another asset that is no rendition itself, a
+narrower one at its aspect ratio; a ``crop`` names ``heroImage``),
+every site-relative media reference listed in ``assets``, ``toc`` equal to the
 h2/h3 headings of ``htmlContent``, ``htmlContent`` a self-contained fragment inside the sanitizer
 profile, and the Cosmos DB item size. Writers call it before every upsert and refuse to write on
 any error.
@@ -817,6 +819,15 @@ def _shorten(message: str, limit: int = 200) -> str:
     return message if len(message) <= limit else message[: limit - 3] + "..."
 
 
+def _narrower_alike(size: tuple[int, int], original: tuple[int, int]) -> bool:
+    """``size`` is narrower than ``original`` and has its aspect ratio, up to the one pixel a
+    rounded side may be off."""
+    width, height = size
+    original_w, original_h = original
+    skew = abs(height * original_w - original_h * width)
+    return width < original_w and skew < max(original_w, original_h)
+
+
 class _Invariants:
     """The rules JSON Schema cannot express. Each check skips values the schema already rejects."""
 
@@ -852,6 +863,7 @@ class _Invariants:
         self._corrections()
         self._assets()
         self._images()
+        self._renditions()
         html = self._doc.get("htmlContent")
         if isinstance(html, str):
             self._html(html)
@@ -1033,6 +1045,52 @@ class _Invariants:
                     "asset-location",
                     _pointer("assets", index, "blob"),
                     f"must name the same file as path ({MEDIA_PREFIX}<blob> == path)",
+                )
+
+    def _renditions(self) -> None:
+        """``variantOf`` names another asset of the document that is not a rendition itself; a
+        width variant is narrower than that asset at the same aspect ratio (within a pixel of
+        rounding, when both list their size); a crop is one of ``heroImage``."""
+        items = list(self._items("assets"))
+        renditions: set[str] = set()
+        sizes: dict[str, tuple[int, int]] = {}
+        for _, item in items:
+            path = item.get("path")
+            if not isinstance(path, str):
+                continue
+            if item.get("variantOf") is not None:
+                renditions.add(path)
+            width, height = _as_int(item.get("width")), _as_int(item.get("height"))
+            if width is not None and height is not None and width > 0 and height > 0:
+                sizes[path] = (width, height)
+        hero = _as_mapping(self._doc.get("heroImage"))
+        hero_url = hero.get("url") if hero is not None else None
+        for index, item in items:
+            path, target = item.get("path"), item.get("variantOf")
+            if not isinstance(path, str) or not isinstance(target, str):
+                continue
+            if not self._matches("assetPath", target):
+                continue  # the schema reports it
+            where = _pointer("assets", index, "variantOf")
+            if target == path or target not in self._asset_paths:
+                self._add(
+                    "variant-not-in-assets", where, "must be the path of another asset listed here"
+                )
+                continue
+            if target in renditions:
+                self._add(
+                    "variant-of-variant", where, "must name the original, not another rendition"
+                )
+            if "crop" in item:
+                if target != hero_url:
+                    self._add("crop-not-of-hero", where, "a crop must name heroImage.url")
+                continue
+            own, original = sizes.get(path), sizes.get(target)
+            if own is not None and original is not None and not _narrower_alike(own, original):
+                self._add(
+                    "variant-size",
+                    _pointer("assets", index),
+                    "must be narrower than the asset in variantOf, at its aspect ratio",
                 )
 
     def _images(self) -> None:

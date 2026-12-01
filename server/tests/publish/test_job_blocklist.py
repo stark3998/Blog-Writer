@@ -23,8 +23,10 @@ from blogwriter.domain.common import Finding
 from blogwriter.domain.docstore import read_doc, save_singleton, update_doc
 from blogwriter.domain.settings import EmployerPolicy
 from blogwriter.domain.states import ArticleStatus
+from blogwriter.publish.screen import document_texts
 from blogwriter.publish.testing import (
     PublishHarness,
+    article_body,
     make_harness,
     owner_headers,
     passing_report,
@@ -334,3 +336,56 @@ async def test_without_a_disclaimer_the_page_has_no_footer(harness: PublishHarne
     assert "<hr>\n<p><em>" not in doc["htmlContent"]
     with pytest.raises(NotFound):
         await services.store.read("published-blogs-staging", "scope-every-tool-call")
+
+
+async def test_a_blocklisted_term_only_a_diagrams_alt_text_spells_never_ships(
+    harness: PublishHarness, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A diagram's alt text and caption are derived at render time (``#32;`` is a space there),
+    so the last screen reads the document's ``alt`` and ``title`` attributes too."""
+    caplog.set_level(logging.INFO)
+    services = harness.services
+    body = article_body().replace("A[Agent]", "A[Contoso#32;Bank]")
+    article = await seed_article(services, body=body)
+    await block(harness, "Contoso Bank")  # the Markdown never spells it: approval passes
+    response = await post(harness, article.id, "approve")
+    assert response.status_code == 200, response.text
+    job_id = response.json()["jobId"]
+    services.clock.set(MONDAY)
+    job = await harness.run_job(job_id)
+    assert job.status == "failed"
+    assert job.error is not None
+    assert job.error.code == "blocklist_hit"
+    assert await services.store.find("published-blogs") == []
+    assert harness.portfolio.runs == {}
+    assert "Contoso" not in json.dumps((await services.store.read("jobs", job_id)).body)
+
+
+def test_the_document_screen_reads_alt_and_title_attributes() -> None:
+    texts = document_texts(
+        {
+            "title": "A title",
+            "htmlContent": (
+                '<p>Text &amp; more.</p><figure class="mermaid" data-diagram="d">'
+                '<img src="/blog-media/x/d.svg" alt="Flowchart: Contoso Bank → Tool" '
+                'title="The &quot;gateway&quot; trades its identity."></figure>'
+                '<p><img src="/blog-media/x/i.png" alt="Second image"> '
+                '<a href="#fn1" title="Back">back</a> alt="looks like one"</p>'
+            ),
+        }
+    )
+    assert texts["htmlContent"].split() == [
+        "Text",
+        "&",
+        "more.",
+        "back",
+        'alt="looks',
+        "like",
+        'one"',
+    ]
+    assert texts["htmlContent.alt[0]"] == "Flowchart: Contoso Bank → Tool"
+    assert texts["htmlContent.title[0]"] == 'The "gateway" trades its identity.'
+    assert texts["htmlContent.alt[1]"] == "Second image"
+    assert texts["htmlContent.title[1]"] == "Back"
+    assert texts["htmlContent.alt[2]"] == "looks like one"  # text that ships, screened anyway
+    assert texts["title"] == "A title"

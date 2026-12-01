@@ -18,6 +18,13 @@ Layers specific to Mermaid (on top of the session-wide isolation in
    checked again by :func:`~blogwriter.render.svg_sanitize.assert_svg_safe`.
 5. The SVG is shown in slides through ``<img src="data:...">``: SVG-as-image never runs script
    or fetches anything, and the slide page itself has JavaScript off.
+
+Article diagrams (``subset_fonts``) embed font subsets holding only the glyphs their text draws
+(:func:`blogwriter.render.fonts.subset_font_face_css`); Mermaid still measures with the full
+faces, so the layout is the same either way. Carousel diagrams keep the full faces. An article's
+sideways flowchart is read in a phone column too: :func:`top_to_bottom` turns its source when
+its labels would read under :data:`MIN_PHONE_LABEL_PX` there, :func:`column_label_px` compares
+the two (see ``Renderer.render_mermaid``).
 """
 
 from __future__ import annotations
@@ -35,11 +42,11 @@ from typing import Any, Final, Self, cast
 from playwright.async_api import BrowserContext, Dialog, Page
 from playwright.async_api import Error as PlaywrightError
 
-from blogwriter.render._xml import new_element, parse_xml, to_bytes
+from blogwriter.render._xml import XmlElement, new_element, parse_xml, split_name, to_bytes
 from blogwriter.render.brand import BrandColors
 from blogwriter.render.browser import RenderSession, wait_for_fonts
 from blogwriter.render.errors import AssetIntegrityError, MermaidError, OutputLimitError
-from blogwriter.render.fonts import TEXT_FAMILY, font_face_css
+from blogwriter.render.fonts import TEXT_FAMILY, font_face_css, subset_font_face_css
 from blogwriter.render.html import STATIC_CSP, image_page_html
 from blogwriter.render.svg_sanitize import SVG_NS, SanitizeReport, assert_svg_safe, sanitize_svg
 
@@ -47,17 +54,23 @@ __all__ = [
     "ARTICLE_FONT_SIZE",
     "MAX_RASTER_PIXELS",
     "MAX_RASTER_SIDE",
+    "MIN_PHONE_LABEL_PX",
+    "PHONE_COLUMN_PX",
     "RENDER_JS",
     "SLIDE_FONT_SIZE",
     "MermaidBundle",
     "MermaidRenderer",
     "MermaidResult",
     "check_raster_size",
+    "column_label_px",
+    "drawn_codepoints",
     "load_bundle",
     "measure_label_px",
     "mermaid_config",
+    "needs_full_faces",
     "neutralise_source",
     "rasterise_svg",
+    "top_to_bottom",
     "unsupported_reason",
 ]
 
@@ -69,6 +82,14 @@ _TEXT_FEATURES: Final = "svg,body{font-feature-settings:'kern' 1,'liga' 1,'calt'
 SLIDE_FONT_SIZE: Final = 26
 #: Article diagrams (blog) are drawn at their intrinsic size.
 ARTICLE_FONT_SIZE: Final = 16
+#: The narrowest column an article diagram is read in: the portfolio's text column on a phone
+#: (CSS px). A wider diagram is scaled down to fit it, and its labels with it.
+PHONE_COLUMN_PX: Final = 309
+#: Labels smaller than this in :data:`PHONE_COLUMN_PX` (CSS px) are hard to read: an article's
+#: flowchart drawn sideways (``LR``/``RL``) whose labels would be is also drawn top to bottom,
+#: and the article keeps whichever reads larger there. The lint gate warns below it too
+#: (``diagram-too-wide``).
+MIN_PHONE_LABEL_PX: Final = 12.0
 
 #: Raster budget for one PNG, in device pixels. Chromium's memory grows with the captured area
 #: (reviewer measurement, macOS: 13 MP -> 0.73 GiB Chromium RSS, 49 MP -> 1.5 GiB, 153 MP ->
@@ -89,6 +110,19 @@ _URL_STYLE_LINE: Final = re.compile(
 )
 #: Diagram features only the full Mermaid build has (it is not shipped).
 _NEEDS_FULL: Final = re.compile(r"(?im)^\s*(?:mindmap|architecture(?:-beta)?)\b|\$\$")
+#: Blank and ``%%`` comment lines before a diagram's header. Mermaid's keywords and directions
+#: are case-sensitive (``flowchart lr`` does not parse).
+_LEADING_COMMENTS: Final = re.compile(r"(?:[ \t]*(?:%%[^\n]*)?\n)*")
+_SIDEWAYS_HEADER: Final = re.compile(r"[ \t]*(?:flowchart|graph)[ \t]+(LR|RL)(?![^\s;])")
+_SIDEWAYS_DIRECTION: Final = re.compile(
+    r"^([ \t]*direction[ \t]+)(?:LR|RL)(?=[ \t]*;?[ \t]*$)", re.MULTILINE
+)
+#: SVG elements whose text is never drawn.
+_UNDRAWN: Final = frozenset({"style", "title", "desc", "metadata"})
+#: Styles that draw other letters than the text holds (``text-transform: uppercase``).
+_CASE_CSS: Final = re.compile(r"text-transform", re.IGNORECASE)
+#: Styles that may need OpenType features or glyphs a subset leaves out: the full faces then.
+_FEATURE_CSS: Final = re.compile(r"font-variant|font-feature-settings", re.IGNORECASE)
 
 #: Keys a diagram can never override (directives are stripped anyway; this is the second lock).
 _SECURE_KEYS: Final = [
@@ -196,6 +230,25 @@ def neutralise_source(source: str) -> tuple[str, list[str]]:
     return source.strip() + "\n", warnings
 
 
+def top_to_bottom(source: str) -> str | None:
+    """A sideways flowchart, drawn top to bottom instead: the ``flowchart``/``graph`` header's
+    ``LR`` or ``RL`` and every subgraph's ``direction LR``/``RL`` line become ``TB``, nothing
+    else changes. ``None`` unless the header (after blank and ``%%`` comment lines) is a sideways
+    flowchart. ``source`` is neutralised (:func:`neutralise_source`)."""
+    start = _LEADING_COMMENTS.match(source)
+    header = _SIDEWAYS_HEADER.match(source, start.end() if start is not None else 0)
+    if header is None:
+        return None
+    turned = source[: header.start(1)] + "TB" + source[header.end(1) :]
+    return _SIDEWAYS_DIRECTION.sub(r"\1TB", turned)
+
+
+def column_label_px(label_px: float, width: int, column_px: float = PHONE_COLUMN_PX) -> float:
+    """The label size ``label_px`` (at the intrinsic ``width``) once the diagram is shown in a
+    column ``column_px`` wide: scaled down to fit, never up."""
+    return label_px * min(1.0, column_px / max(1, width))
+
+
 def mermaid_config(colors: BrandColors, font_size: int) -> dict[str, Any]:
     family = f"'{TEXT_FAMILY}', sans-serif"
     return {
@@ -277,9 +330,56 @@ class MermaidResult:
         return "data:image/svg+xml;base64," + base64.b64encode(self.svg).decode("ascii")
 
 
-def _finish_svg(svg_xml: bytes, font_size: int) -> tuple[bytes, int, int]:
+def _collect_text(el: XmlElement, parts: list[str]) -> None:
+    if el.text:
+        parts.append(el.text)
+    for child in el:
+        if isinstance(child.tag, str) and split_name(child.tag)[1] not in _UNDRAWN:
+            _collect_text(child, parts)
+        if child.tail:
+            parts.append(child.tail)
+
+
+def _style_text(root: XmlElement) -> str:
+    """Every style the SVG carries: ``<style>`` sheets, ``style`` attributes and the names of
+    the other attributes (presentation attributes such as ``font-variant``)."""
+    parts: list[str] = []
+    for el in root.iter():
+        if not isinstance(el.tag, str):
+            continue
+        if split_name(el.tag)[1] == "style" and el.text:
+            parts.append(el.text)
+        for name, value in el.attrib.items():
+            local = split_name(name)[1]
+            parts.append(value if local == "style" else local)
+    return "\n".join(parts)
+
+
+def drawn_codepoints(root: XmlElement) -> frozenset[int]:
+    """The code points a (sanitised) diagram's text draws: every text node outside
+    ``<style>``, ``<title>``, ``<desc>`` and ``<metadata>``, with both cases of each letter when
+    a style can change case."""
+    parts: list[str] = []
+    _collect_text(root, parts)
+    text = "".join(parts)
+    if _CASE_CSS.search(_style_text(root)):
+        text += text.upper() + text.lower()
+    return frozenset(ord(char) for char in text)
+
+
+def needs_full_faces(root: XmlElement) -> bool:
+    """Whether a (sanitised) diagram's styles may need what a font subset leaves out
+    (``font-variant``, ``font-feature-settings``): such a diagram embeds the full faces."""
+    return _FEATURE_CSS.search(_style_text(root)) is not None
+
+
+def _finish_svg(
+    svg_xml: bytes, font_size: int, *, subset_fonts: bool = False
+) -> tuple[bytes, int, int]:
     """Fix the intrinsic size to the viewBox, scale arrowheads with the type size, embed the
-    text font (SVG-as-image cannot see page fonts) and re-check the result. CPU-bound."""
+    text font (SVG-as-image cannot see page fonts) and re-check the result. With
+    ``subset_fonts`` (article diagrams) the embedded faces hold only the glyphs the text draws
+    (:func:`drawn_codepoints`). CPU-bound."""
     root = parse_xml(svg_xml)
     marker_scale = max(1.0, font_size / ARTICLE_FONT_SIZE)
     for marker in root.iter(f"{{{SVG_NS}}}marker"):
@@ -295,17 +395,24 @@ def _finish_svg(svg_xml: bytes, font_size: int) -> tuple[bytes, int, int]:
     root.set("width", str(width))
     root.set("height", str(height))
     root.attrib.pop("style", None)  # Mermaid's max-width; the size is now explicit
+    families = frozenset({TEXT_FAMILY})
+    if subset_fonts and not needs_full_faces(root):
+        fonts = subset_font_face_css(families, drawn_codepoints(root))
+    else:
+        fonts = font_face_css(families)
     style = new_element(f"{{{SVG_NS}}}style")
-    style.text = font_face_css(frozenset({TEXT_FAMILY})) + _TEXT_FEATURES
+    style.text = fonts + _TEXT_FEATURES
     root.insert(0, style)
     out = to_bytes(root)
     assert_svg_safe(out)
     return out, width, height
 
 
-def _sanitize_and_finish(svg: str, font_size: int) -> tuple[bytes, int, int, SanitizeReport]:
+def _sanitize_and_finish(
+    svg: str, font_size: int, subset_fonts: bool
+) -> tuple[bytes, int, int, SanitizeReport]:
     sanitized, report = sanitize_svg(svg)
-    out, width, height = _finish_svg(sanitized, font_size)
+    out, width, height = _finish_svg(sanitized, font_size, subset_fonts=subset_fonts)
     return out, width, height, report
 
 
@@ -395,9 +502,15 @@ class MermaidRenderer:
         return cast(dict[str, object], result)
 
     async def render(
-        self, source: str, colors: BrandColors, *, font_size: int = SLIDE_FONT_SIZE
+        self,
+        source: str,
+        colors: BrandColors,
+        *,
+        font_size: int = SLIDE_FONT_SIZE,
+        subset_fonts: bool = False,
     ) -> MermaidResult:
-        """Neutralise, render, sanitise and finish one diagram."""
+        """Neutralise, render, sanitise and finish one diagram. ``subset_fonts`` (article
+        diagrams) embeds only the glyphs the diagram draws; slides keep the full faces."""
         reason = unsupported_reason(source)
         if reason is not None:
             raise MermaidError(reason)
@@ -407,7 +520,9 @@ class MermaidRenderer:
         if not isinstance(svg, str):
             error = result.get("error")
             raise MermaidError(f"invalid diagram: {error if isinstance(error, str) else 'unknown'}")
-        out, width, height, report = await asyncio.to_thread(_sanitize_and_finish, svg, font_size)
+        out, width, height, report = await asyncio.to_thread(
+            _sanitize_and_finish, svg, font_size, subset_fonts
+        )
         return MermaidResult(
             svg=out,
             width=width,

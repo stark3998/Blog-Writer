@@ -287,7 +287,7 @@ def test_mermaid_with_a_hook_renders_an_image() -> None:
     assert seen == [DIAGRAM]
     assert (
         f'<figure class="mermaid" data-diagram="{diagram_id(DIAGRAM)}">'
-        f'<img src="{url}" alt="{DEFAULT_DIAGRAM_ALT}" width="800" height="400"></figure>'
+        f'<img src="{url}" alt="Flowchart: A → B" width="800" height="400"></figure>'
     ) in result.html
     assert "mermaid-source" not in result.html
     assert result.mermaid_sources == (DIAGRAM,)
@@ -298,8 +298,39 @@ def test_mermaid_accessible_title_becomes_the_alt_text(contract: PublishedContra
     html = render_article(
         f"```mermaid\n{source}```\n", diagram_url=lambda _: "https://cdn.example/d.svg"
     ).html
-    assert 'alt="Token &quot;exchange&quot;  flow&gt;"' in html
+    assert '<img src="https://cdn.example/d.svg" alt="Token &quot;exchange&quot; flow&gt;">' in html
     assert contract.audit_html(html).findings == ()
+
+
+def test_mermaid_accessible_description_becomes_the_caption(contract: PublishedContract) -> None:
+    """``accDescr`` ships as the image's ``title``: the portfolio shows it as the caption."""
+    source = (
+        "flowchart TD\n  accTitle: Scope every tool call\n"
+        "  accDescr {\n    The gateway exchanges its identity\n    for a one-call token.\n  }\n"
+        "  A[Agent] --> B[Gateway]\n"
+    )
+    url = "/blog-media/post/diagram.svg"
+    html = render_article(
+        f"```mermaid\n{source}```\n",
+        diagram_url=lambda _: url,
+        image_sizes={url: (208, 520)},
+    ).html
+    assert (
+        f'<img src="{url}" alt="Scope every tool call" '
+        'title="The gateway exchanges its identity for a one-call token." '
+        'width="208" height="520">'
+    ) in html
+    assert contract.audit_html(html).findings == ()
+
+
+def test_a_diagram_without_an_accessible_title_is_described_by_its_nodes() -> None:
+    source = "flowchart TD\n  A[Agent] -->|asks| B{Gateway}\n  B --> C[Tool]\n  B --> D[(Log)]\n"
+    html = render_article(f"```mermaid\n{source}```\n", diagram_url=lambda _: "/d.svg").html
+    alt = "Flowchart: Agent → Gateway (asks) → Tool; Gateway → Log"
+    assert f'<img src="/d.svg" alt="{alt}">' in html
+    assert "title=" not in html  # no accDescr: no caption
+    unknown = render_article("```mermaid\nnotADiagram\n```\n", diagram_url=lambda _: "/d.svg")
+    assert f'alt="{DEFAULT_DIAGRAM_ALT}"' in unknown.html
 
 
 @pytest.mark.parametrize(

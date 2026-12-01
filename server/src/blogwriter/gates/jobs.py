@@ -8,7 +8,7 @@ step                what it does
 ==================  ===========================================================================
 ``deterministic``   every gate's deterministic checks (``lint_text`` and more). Any blocklist
                     finding (``blocklist-not-configured`` included) ends the model work here
-``network``         links through egress, diagrams through ``render_mermaid_svg``
+``network``         links through egress, diagrams through ``render_mermaid_diagram``
 ``confidentiality`` ``services.classifier`` (mosaic check)
 ``fact_check``      FACT_CHECK mapping, re-fetch and verification (passages in memory only)
 ``originality``     embedding novelty (plus the passage verbatim counts of ``fact_check``)

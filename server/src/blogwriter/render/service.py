@@ -20,7 +20,7 @@ import hashlib
 import re
 import time
 import uuid
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal, cast
@@ -64,13 +64,17 @@ from blogwriter.render.lint import RenderWarning, lint_carousel
 from blogwriter.render.mermaid import (
     ARTICLE_FONT_SIZE,
     MAX_RASTER_SIDE,
+    MIN_PHONE_LABEL_PX,
     SLIDE_FONT_SIZE,
     MermaidBundle,
     MermaidRenderer,
     MermaidResult,
+    column_label_px,
     load_bundle,
     measure_label_px,
+    neutralise_source,
     rasterise_svg,
+    top_to_bottom,
     unsupported_reason,
 )
 from blogwriter.render.pdf import finish_pdf
@@ -153,12 +157,27 @@ class MermaidDiagram:
     """A standalone diagram (articles, the editor's live preview)."""
 
     svg: str
-    """Sanitised SVG with the text font embedded and an explicit width and height."""
+    """Sanitised SVG with a subset of the text font embedded and an explicit width and height."""
     width: int
     height: int
     warnings: tuple[str, ...]
     """What neutralisation removed from the source."""
     png: bytes | None = None
+    label_px: float | None = None
+    """The smallest rendered text size at the intrinsic size (CSS px, measured); ``None`` when
+    the diagram has no visible text, or was not measured (``measure=False``)."""
+    turned: bool = False
+    """An article's SVG whose source said ``LR``/``RL``, whose labels read under
+    :data:`~blogwriter.render.mermaid.MIN_PHONE_LABEL_PX` on a phone, and whose top-to-bottom
+    drawing reads larger there."""
+
+    @property
+    def phone_label_px(self) -> float | None:
+        """The smallest label size in the narrowest article column
+        (:data:`~blogwriter.render.mermaid.PHONE_COLUMN_PX`), in CSS px."""
+        if self.label_px is None:
+            return None
+        return column_label_px(self.label_px, self.width)
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,6 +229,26 @@ def _diagram_slides(slides: Sequence[Slide]) -> list[tuple[int, DiagramSlide]]:
         if reason is not None:
             raise MermaidError(f"slide {i + 1}: {reason}")
     return found
+
+
+def _hard_to_read(drawing: MermaidResult, label_px: float | None) -> bool:
+    """Whether ``drawing``'s smallest label (``label_px``, measured) reads under
+    :data:`~blogwriter.render.mermaid.MIN_PHONE_LABEL_PX` in the phone column (the lint gate's
+    ``diagram-too-wide``); a drawing without text never does."""
+    return label_px is not None and column_label_px(label_px, drawing.width) < MIN_PHONE_LABEL_PX
+
+
+def _readable_drawing(drawings: Mapping[int, MermaidResult], measured: Mapping[int, float]) -> int:
+    """Which drawing of a diagram an article shows: ``0`` (as written) or ``1`` (turned top to
+    bottom, when there is one), whichever has the larger labels in the phone column. A tie keeps
+    the author's; a drawing without measured text counts at its font size."""
+
+    def phone_px(index: int) -> float:
+        drawing = drawings[index]
+        label = measured.get(index, float(drawing.font_size))
+        return round(column_label_px(label, drawing.width), 3)
+
+    return 1 if 1 in drawings and phone_px(1) > phone_px(0) else 0
 
 
 def _warm_static_assets() -> None:
@@ -595,8 +634,22 @@ class Renderer:
         brand: RenderBrand | None = None,
         font_size: int = ARTICLE_FONT_SIZE,
         png_width: int | None = None,
+        measure: bool = True,
     ) -> MermaidDiagram:
-        """One diagram: sanitised SVG (font embedded) and, with ``png_width``, a PNG that wide.
+        """One diagram: sanitised SVG (font subset embedded) and, with ``png_width``, a PNG that
+        wide, plus (``measure``) its measured label size.
+
+        Articles are read on phones too, so an article's SVG (no ``png_width``) of a flowchart
+        drawn sideways (``LR``/``RL``) whose smallest label would read under
+        :data:`~blogwriter.render.mermaid.MIN_PHONE_LABEL_PX` in the phone column (the lint
+        gate's ``diagram-too-wide``) is drawn top to bottom as well
+        (:func:`~blogwriter.render.mermaid.top_to_bottom`), and the turned drawing is kept when
+        its labels read larger there (a tie keeps the author's). The source itself never
+        changes, so a diagram keeps its id; the choice depends only on the source. A PNG
+        (pipeline drafts) is always drawn as the author wrote it: a turned drawing is tall and
+        narrow, and scaled up to the PNG's width a long chain would pass the raster budget.
+        ``measure=False`` skips measuring when nothing reads ``label_px`` (``None`` then, unless
+        the turn needed the measurement).
 
         The PNG must stay within 12 MP and 16,384 px per side
         (:class:`~blogwriter.render.errors.OutputLimitError` otherwise, before rasterising).
@@ -613,11 +666,30 @@ class Renderer:
         if reason is not None:
             raise MermaidError(reason)
         colors = brand.colors if brand is not None else BrandColors()
+        # Only an article's SVG may be turned (see above); the PNG is drawn as written.
+        turned_source = top_to_bottom(neutralise_source(source)[0]) if png_width is None else None
         async with self._job("mermaid") as job:
             session = job.session
+            drawings: dict[int, MermaidResult] = {}
+            measured: dict[int, float] = {}
             async with MermaidRenderer(session, self._require_bundle()) as renderer:
                 with session.timer.stage("mermaid_render"):
-                    result = await renderer.render(source, colors, font_size=font_size)
+                    drawings[0] = await renderer.render(
+                        source, colors, font_size=font_size, subset_fonts=True
+                    )
+                if measure or turned_source is not None:
+                    with session.timer.stage("label_measure"):
+                        measured = await measure_label_px(session, drawings)
+                if turned_source is not None and _hard_to_read(drawings[0], measured.get(0)):
+                    with session.timer.stage("mermaid_render"):
+                        drawings[1] = await renderer.render(
+                            turned_source, colors, font_size=font_size, subset_fonts=True
+                        )
+                    with session.timer.stage("label_measure"):
+                        measured.update(await measure_label_px(session, {1: drawings[1]}))
+            index = _readable_drawing(drawings, measured)
+            result = drawings[index]
+            warnings = drawings[0].warnings  # the turned source was already neutralised
             png: bytes | None = None
             if png_width is not None:
                 with session.timer.stage("png"):
@@ -630,20 +702,23 @@ class Renderer:
                         out_width=png_width,
                     )
             job.output_bytes = len(result.svg) + (len(png) if png is not None else 0)
-            job.warnings = len(result.warnings)
+            job.warnings = len(warnings)
             return MermaidDiagram(
                 svg=result.svg.decode("utf-8"),
                 width=result.width,
                 height=result.height,
-                warnings=result.warnings,
+                warnings=warnings,
                 png=png,
+                label_px=measured.get(index),
+                turned=index != 0,
             )
 
     async def render_mermaid_svg(
         self, source: str, *, brand: RenderBrand | None = None, font_size: int = ARTICLE_FONT_SIZE
     ) -> str:
-        """The sanitised SVG of one diagram (see :meth:`render_mermaid`)."""
-        return (await self.render_mermaid(source, brand=brand, font_size=font_size)).svg
+        """The sanitised SVG of one diagram, as an article shows it (see :meth:`render_mermaid`)."""
+        diagram = await self.render_mermaid(source, brand=brand, font_size=font_size, measure=False)
+        return diagram.svg
 
     async def render_mermaid_png(
         self,
@@ -653,9 +728,10 @@ class Renderer:
         brand: RenderBrand | None = None,
         font_size: int = ARTICLE_FONT_SIZE,
     ) -> bytes:
-        """A PNG of one diagram, ``width`` pixels wide (see :meth:`render_mermaid`)."""
+        """A PNG of one diagram, ``width`` pixels wide, drawn as written (never turned: see
+        :meth:`render_mermaid`)."""
         diagram = await self.render_mermaid(
-            source, brand=brand, font_size=font_size, png_width=width
+            source, brand=brand, font_size=font_size, png_width=width, measure=False
         )
         if diagram.png is None:  # pragma: no cover - png_width was given
             raise RenderError("diagram was not rasterised")
@@ -743,10 +819,11 @@ async def render_mermaid(
     brand: RenderBrand | None = None,
     font_size: int = ARTICLE_FONT_SIZE,
     png_width: int | None = None,
+    measure: bool = True,
 ) -> MermaidDiagram:
     """See :meth:`Renderer.render_mermaid`."""
     return await get_default_renderer().render_mermaid(
-        source, brand=brand, font_size=font_size, png_width=png_width
+        source, brand=brand, font_size=font_size, png_width=png_width, measure=measure
     )
 
 

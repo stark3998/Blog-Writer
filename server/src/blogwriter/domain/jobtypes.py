@@ -60,6 +60,7 @@ __all__ = [
     "POSTS_STAGE",
     "PUBLISH_ARTICLE",
     "PUBLISH_MAX_LATENESS",
+    "PUBLISH_RERENDER",
     "PUBLISH_STAGING",
     "PUBLISH_UNPUBLISH",
     "RESEARCH_RUN",
@@ -86,6 +87,7 @@ __all__ = [
     "PostScheduledInput",
     "PublishInput",
     "RemindInput",
+    "RerenderInput",
     "ResearchRunInput",
     "ReviseInput",
     "SlotJobInput",
@@ -101,6 +103,7 @@ __all__ = [
     "post_scheduled_job_id",
     "publish_job_id",
     "remind_job_id",
+    "rerender_job_id",
     "research_job_id",
     "slot_check_job_id",
     "slot_stamp",
@@ -126,6 +129,7 @@ PIPELINE_INTERVIEW_EXPIRE: Final = "pipeline.interview-expire"
 PUBLISH_ARTICLE: Final = "publish.article"
 PUBLISH_UNPUBLISH: Final = "publish.unpublish"
 PUBLISH_STAGING: Final = "publish.staging"
+PUBLISH_RERENDER: Final = "publish.rerender"
 POSTS_DERIVE: Final = "posts.derive"
 POSTS_GENERATE: Final = "posts.generate"
 POSTS_CHECK: Final = "posts.check"
@@ -163,6 +167,7 @@ ALL_JOB_TYPES: Final = (
     PUBLISH_ARTICLE,
     PUBLISH_UNPUBLISH,
     PUBLISH_STAGING,
+    PUBLISH_RERENDER,
     POSTS_DERIVE,
     POSTS_GENERATE,
     POSTS_CHECK,
@@ -302,6 +307,12 @@ def publish_job_id(article_id: str, version: int) -> str:
     return f"publish-{article_id}-v{version:05d}"
 
 
+def rerender_job_id(article_id: str, content_sha256: str) -> str:
+    """``rerender-<articleId>-<first 16 hex of the content hash>``: the in-place re-render of one
+    published content; the owner's later requests for the same content are re-runs ``-r<n>``."""
+    return f"rerender-{article_id}-{content_sha256[:16]}"
+
+
 def stage_job_id(post_id: str, slot_utc: str) -> str:
     return f"stage-{post_id}-{slot_stamp(slot_utc)}"
 
@@ -420,6 +431,23 @@ class PublishInput(ArticleJobInput):
     """The owner lifted the limit of new articles per 7 days for this publish (approve or
     publish-now with ``overrideRateLimit``). Honoured only for an owner's publish
     (``origin: owner``, not ``auto``): auto-publish never overrides it."""
+
+
+class RerenderInput(ArticleJobInput):
+    """``publish.rerender``: render a live article again and replace the render of its
+    published document in place, for the content it was published with."""
+
+    version: int = Field(ge=1)
+    content_sha256: Sha256Hex
+    """The article's content hash when the owner asked: the job stops (``superseded``) unless
+    the article is still published at this content and :attr:`version`."""
+    last_published_at: Timestamp | None
+    """The article's ``publish.lastPublishedAt`` when the owner asked: the job also stops
+    (``superseded``) once the article was published again since, even without a change to its
+    content (a correction cycle that only re-approved it)."""
+    dry_run: bool = Field(default=False, exclude_if=_is_false)
+    """Write the re-rendered document to ``published-blogs-staging`` instead of the live one
+    (a preview); left out when false."""
 
 
 class IllustrationsInput(ArticleJobInput):

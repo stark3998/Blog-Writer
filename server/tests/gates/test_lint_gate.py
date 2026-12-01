@@ -10,7 +10,7 @@ import pytest
 from blogwriter.core.egress import EgressBlockedError, EgressResponse, EgressTransportError
 from blogwriter.domain.common import Finding
 from blogwriter.domain.compose import compose_document, frontmatter_length
-from blogwriter.domain.ports import RenderFailed
+from blogwriter.domain.ports import RenderedDiagram, RenderFailed
 from blogwriter.domain.settings import PillarSettings
 from blogwriter.domain.testing import SAMPLE_NOW, FakeRenderService, StaticHttp
 from blogwriter.gates import lint as gate_lint
@@ -21,6 +21,7 @@ from blogwriter.gates.standards import seed_catalog
 from blogwriter.gates.testing import SAMPLE_BODY, SAMPLE_CITATION, SAMPLE_META, SAMPLE_URL
 from blogwriter.publish.links import SiteLinks
 from blogwriter.publish.lint import Finding as PublishFinding
+from blogwriter.render.mermaid import MIN_PHONE_LABEL_PX
 
 PILLARS = PillarSettings.default(SAMPLE_NOW)
 SITE = "owner-site.example"
@@ -237,7 +238,7 @@ DIAGRAM = "Intro.\n\n```mermaid\ngraph TD; A-->B\n```\n\nOutro.\n"
 async def test_diagrams_render_or_fail_hard() -> None:
     render = FakeRenderService()
     assert await run_network(DIAGRAM, StaticHttp(), render=render) == []
-    assert render.calls == ["render_mermaid_svg"]
+    assert render.calls == ["render_mermaid_diagram"]
     render.fail_with = RenderFailed("mermaid_error", "bad diagram")
     failed = await run_network(DIAGRAM, StaticHttp(), render=render)
     assert [(f.code, f.overridable) for f in failed] == [("diagram-failed", False)]
@@ -245,6 +246,39 @@ async def test_diagrams_render_or_fail_hard() -> None:
     assert DIAGRAM[failed[0].start or 0 :].startswith("```mermaid")
     render.fail_with = RuntimeError("anything")
     assert codes(await run_network(DIAGRAM, StaticHttp(), render=render)) == ["diagram-failed"]
+
+
+@pytest.mark.parametrize(
+    ("width", "label_px", "phone_px", "warned"),
+    [
+        (10, 16.0, 16.0, False),  # fits the phone column
+        (412, 16.0, 12.0, False),  # scaled to exactly 12 px: still readable
+        (1257, 16.0, 3.93, True),  # a sideways flowchart: about 4 px on a phone
+        (1257, None, None, False),  # no text to read
+    ],
+)
+async def test_a_diagram_too_wide_for_a_phone_warns(
+    width: int, label_px: float | None, phone_px: float | None, warned: bool
+) -> None:
+    render = FakeRenderService()
+    render.diagram = RenderedDiagram(
+        svg=render.SVG, width=width, height=300, label_px=label_px, phone_label_px=phone_px
+    )
+    findings = await run_network(DIAGRAM, StaticHttp(), render=render)
+    if not warned:
+        assert findings == []
+        return
+    (finding,) = findings
+    assert (finding.code, finding.severity, finding.overridable) == (
+        "diagram-too-wide",
+        "warn",
+        True,
+    )
+    assert "3.9 px" in finding.message
+    assert "flowchart TD" in finding.message
+    assert DIAGRAM[finding.start or 0 : finding.end or 0].startswith("```mermaid")
+    # The renderer turns an article's sideways flowchart at the same size.
+    assert gate_lint.DIAGRAM_MIN_PHONE_LABEL_PX == MIN_PHONE_LABEL_PX == 12.0
 
 
 async def test_diagrams_without_a_renderer_cannot_pass() -> None:

@@ -13,6 +13,16 @@ hero                the owner's ``hero_image`` media, else the OG PNG   ``hero-<
 article image       an ``/api/media/<name>`` image copied from ``media`` ``img-<h>.<ext>``
 ==================  ==================================================  =================
 
+An **AI illustration** (the hero, or a body image that is one of ``article.illustrations``) is
+not copied: its renditions are encoded from the stored master
+(:func:`~blogwriter.publish.renditions.render_illustration`), each named by the hash of its own
+bytes and listed with its size. The master ``hero-<h>.webp`` or ``img-<h>.webp`` is what
+``heroImage`` and the ``<img src>`` use; the narrower copies ``hero-<h>-w640.webp`` (960, 1200)
+and ``img-<h>-w480.webp`` (768) name it in ``variantOf``; the hero's crops
+``hero-<h>-16x9.webp``, ``-4x3`` and ``-1x1`` also carry ``crop``. The provider's original PNG
+(``Illustration.original``) is never published: a body image or a hero naming it gets the same
+renditions, from the master.
+
 The HTML references them as ``/blog-media/<slug>/<file>`` (the portfolio copies every listed
 blob into ``public/blog-media/`` and checks its hash). :class:`PreparedAssets` is the ``render``
 step's output: references, sizes and hashes only (never bytes or HTML), from which the
@@ -24,14 +34,14 @@ from __future__ import annotations
 import asyncio
 import io
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Final, cast
 
 from PIL import Image, UnidentifiedImageError
 from pydantic import JsonValue
 
-from blogwriter.domain.articles import Article, PublishedAsset
+from blogwriter.domain.articles import Article, Illustration, PublishedAsset
 from blogwriter.domain.base import sha256_hex
 from blogwriter.domain.common import BlobContainer, MediaRef
 from blogwriter.domain.ports import BlobExists, BlobNotFound, BlobStore, RenderService
@@ -45,6 +55,7 @@ from blogwriter.publish.document import (
     swap_image_sources,
 )
 from blogwriter.publish.renderer import RenderedArticle, diagram_id, render_article
+from blogwriter.publish.renditions import Rendition, UnusableMaster, render_illustration
 
 __all__ = [
     "MAX_ASSET_BYTES",
@@ -53,6 +64,7 @@ __all__ = [
     "PreparedAssets",
     "hero_alt",
     "media_blob_name",
+    "owner_hero_media",
     "prepare_assets",
     "render_published",
 ]
@@ -129,7 +141,8 @@ class PreparedAssets:
     diagrams: Mapping[str, AssetImage] = field(default_factory=dict[str, AssetImage])
     """``diagram_id(source)`` -> the rendered SVG."""
     images: Mapping[str, AssetImage] = field(default_factory=dict[str, AssetImage])
-    """The article's ``/api/media/...`` image ``src`` -> its published copy."""
+    """The article's ``/api/media/...`` image ``src`` -> its published copy (an illustration's
+    master)."""
 
     def to_json(self) -> dict[str, JsonValue]:
         return {
@@ -216,14 +229,14 @@ def _svg_size(data: bytes) -> tuple[int, int]:
 
 
 async def _put(
-    blobs: BlobStore, slug: str, prefix: str, data: bytes, content_type: str
+    blobs: BlobStore, slug: str, prefix: str, data: bytes, content_type: str, *, suffix: str = ""
 ) -> tuple[PublishedAsset, str]:
-    """Upload ``data`` as ``<slug>/<prefix>-<sha16>.<ext>`` (content-addressed; an existing
-    blob must hold the same bytes). Returns the asset and the file name."""
+    """Upload ``data`` as ``<slug>/<prefix>-<sha16><suffix>.<ext>`` (content-addressed; an
+    existing blob must hold the same bytes). Returns the asset and the file name."""
     if len(data) > MAX_ASSET_BYTES:
         raise AssetError("media_too_large")
     digest = sha256_hex(data)
-    file = f"{prefix}-{digest[:16]}.{_EXTENSIONS[content_type]}"
+    file = f"{prefix}-{digest[:16]}{suffix}.{_EXTENSIONS[content_type]}"
     name = f"{slug}/{file}"
     try:
         await blobs.put(PUBLISHED, name, data, content_type=content_type)
@@ -242,19 +255,88 @@ async def _read_media(blobs: BlobStore, container: BlobContainer, name: str) -> 
         raise AssetError("media_missing") from None
 
 
-def _owner_hero(media: Sequence[MediaRef]) -> MediaRef | None:
-    """The owner's hero image: a ``hero_image`` media that is not a copy of the draft OG PNG
-    (the pipeline stores the OG PNG as the default hero), raster only."""
-    og_hashes = {item.sha256 for item in media if item.role == "og_image"}
-    for item in media:
+def owner_hero_media(article: Article) -> MediaRef | None:
+    """The owner's hero image, as the publish job picks it for ``heroImage``: a ``hero_image``
+    media in the ``media`` container, a raster image, that is not the pipeline's copy of the
+    draft Open Graph card (the pipeline stores the card as the default hero). ``None``: the hero
+    is the typographic card (whose alt text is the title)."""
+    cards = {item.sha256 for item in article.media if item.role == "og_image"}
+    for item in article.media:
         if (
             item.role == "hero_image"
-            and item.sha256 not in og_hashes
+            and item.sha256 not in cards
             and item.content_type in _RASTER
             and item.container == "media"
         ):
             return item
     return None
+
+
+def _illustrations(article: Article) -> dict[str, Illustration]:
+    """The article's AI illustrations by the Blob name of their stored master, and of their
+    private original: that is never published, so a body image or a hero naming it publishes
+    the illustration's renditions like its master does."""
+    found: dict[str, Illustration] = {}
+    for item in article.illustrations:
+        if item.media.container != "media" or item.media.content_type not in _RASTER:
+            continue
+        found[item.media.name] = item
+        if item.original is not None:
+            found.setdefault(item.original.name, item)
+    return found
+
+
+async def _put_rendition(
+    blobs: BlobStore, slug: str, prefix: str, rendition: Rendition, *, master: str | None
+) -> PublishedAsset:
+    """Upload one rendition (``<prefix>-<sha16>[-<label>].webp``) as an asset with its size;
+    ``master`` is the path of the master it is a rendition of (``None`` for the master)."""
+    asset, _ = await _put(
+        blobs,
+        slug,
+        prefix,
+        rendition.data,
+        "image/webp",
+        suffix=f"-{rendition.label}" if rendition.label else "",
+    )
+    return PublishedAsset(
+        path=asset.path,
+        blob=asset.blob,
+        sha256=asset.sha256,
+        width=rendition.width,
+        height=rendition.height,
+        variant_of=master,
+        crop=rendition.crop,
+    )
+
+
+def _names(ref: MediaRef, illustration: Illustration) -> bool:
+    """Whether ``ref`` is ``illustration``'s master or original as the article recorded it
+    (the same blob and hash)."""
+    return any(
+        item is not None and item.name == ref.name and item.sha256 == ref.sha256
+        for item in (illustration.media, illustration.original)
+    )
+
+
+async def _put_illustration(
+    blobs: BlobStore, slug: str, prefix: str, illustration: Illustration, *, hero: bool
+) -> tuple[AssetImage, list[PublishedAsset]]:
+    """Publish the renditions of an illustration from its stored master (checked against its
+    hash): the master first (its image), then the narrower copies and (``hero``) the crops,
+    which name it in ``variantOf``."""
+    data = await _read_media(blobs, "media", illustration.media.name)
+    if sha256_hex(data) != illustration.media.sha256:
+        raise AssetError("media_integrity")
+    try:
+        master, *others = await asyncio.to_thread(render_illustration, data, hero=hero)
+    except UnusableMaster as exc:
+        raise AssetError(exc.code) from None
+    first = await _put_rendition(blobs, slug, prefix, master, master=None)
+    published = [first]
+    for rendition in others:
+        published.append(await _put_rendition(blobs, slug, prefix, rendition, master=first.path))
+    return AssetImage(first.path, master.width, master.height), published
 
 
 # --------------------------------------------------------------------------------------------
@@ -308,8 +390,17 @@ async def prepare_assets(
     og = AssetImage(og_asset.path, OG_WIDTH, OG_HEIGHT)
 
     hero = og
-    owner_hero = _owner_hero(article.media)
-    if owner_hero is not None:
+    illustrations = _illustrations(article)
+    owner_hero = owner_hero_media(article)
+    illustration = illustrations.get(owner_hero.name) if owner_hero is not None else None
+    if owner_hero is not None and illustration is not None:
+        # An illustration (its master or its private original): renditions of the master.
+        if not _names(owner_hero, illustration):
+            raise AssetError("media_integrity")
+        hero, files = await _put_illustration(blobs, slug, "hero", illustration, hero=True)
+        for asset in files:
+            keep(asset)
+    elif owner_hero is not None:
         data = await _read_media(blobs, owner_hero.container, owner_hero.name)
         if sha256_hex(data) != owner_hero.sha256:
             raise AssetError("media_integrity")
@@ -324,6 +415,13 @@ async def prepare_assets(
     if len(copied) > MAX_IMAGES:
         raise AssetError("too_many_assets")
     for src, name in copied:
+        illustration = illustrations.get(name)
+        if illustration is not None:
+            image, files = await _put_illustration(blobs, slug, "img", illustration, hero=False)
+            for asset in files:
+                keep(asset)
+            images[src] = image
+            continue
         info = await blobs.head("media", name)
         if info is None:
             raise AssetError("media_missing")
@@ -358,7 +456,7 @@ def hero_alt(article: Article, prepared: PreparedAssets) -> str:
     """The hero's alt text: the owner's alt text for their own hero image, else the title (the
     default hero is the typographic OG card, which shows the title). Not stored in the job."""
     title = article.meta.title or ""
-    owner = _owner_hero(article.media)
+    owner = owner_hero_media(article)
     if owner is not None and prepared.hero.url != prepared.og.url:
         return plain_line(owner.alt_text or title, 300) or title
     return title

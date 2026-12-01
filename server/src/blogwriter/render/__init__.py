@@ -7,8 +7,11 @@ Public API (all async, one isolated render job per call; see ``docs/v2/build/ren
   iframe);
 * :func:`render_image_card` ``(slide, brand) -> PNG 1080x1350``;
 * :func:`render_og_image` ``(title, subtitle, pillar_label, brand) -> PNG 1200x630``;
-* :func:`render_mermaid_svg` ``(source) -> str`` (sanitised SVG), :func:`render_mermaid_png`
-  ``(source, width) -> PNG`` and :func:`render_mermaid` (both, plus source warnings);
+* :func:`render_mermaid_svg` ``(source) -> str`` (sanitised SVG, font subset embedded),
+  :func:`render_mermaid_png` ``(source, width) -> PNG`` and :func:`render_mermaid` (both, plus
+  source warnings and the measured label size); an article's SVG of a sideways flowchart whose
+  labels would be hard to read on a phone may come back drawn top to bottom, a PNG never (see
+  :meth:`Renderer.render_mermaid`);
 * :class:`RenderBrand`, :class:`CarouselSpec` and the slide models, :func:`lint_carousel`;
 * :class:`RenderSettings` (``BW_RENDER_*``), :class:`Renderer`, and the lifecycle
   (:func:`startup`, :func:`shutdown`, :class:`RenderLifecycle`, :func:`get_renderer`).

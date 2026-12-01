@@ -8,14 +8,17 @@ a strict If-Match (a stale screen is refused, never merged), in owner states onl
 in_review, needs_attention; ``WriterConflict`` otherwise):
 
 - :func:`choose_hero`: the candidate becomes the article's ``hero_image`` media, which the
-  publish job copies to ``published/<slug>/hero-<hash>.<ext>`` for ``heroImage`` (replacing the
-  typographic card; ``og:image`` stays the 1200x630 card). :func:`clear_hero` goes back to the
-  card. Approval binds this: the approve route takes the article's etag, and nobody writes an
-  approved article.
+  publish job publishes as ``published/<slug>/hero-<hash>.webp`` (with narrower copies and
+  crops) for ``heroImage`` (replacing the typographic card; ``og:image`` stays the 1200x630
+  card). :func:`clear_hero` goes back to the card. Approval binds this: the approve route
+  takes the article's etag, and nobody writes an approved article.
 - :func:`insert_illustration`: a normal Markdown image ``![alt](/api/media/<name>)`` after a
-  heading, saved through :func:`~blogwriter.articles.service.owner_save` (normalized, a new
-  ``version``, so the content hash the gates and the approval use covers it). Publishing copies
-  it to ``published/<slug>/img-<hash>.<ext>`` and rewrites it to ``/blog-media/<slug>/...``.
+  heading, with the candidate's caption as its title when it has one
+  (``![alt](/api/media/<name> "caption")``: the portfolio shows a titled image's title as its
+  caption), saved through :func:`~blogwriter.articles.service.owner_save` (normalized, a new
+  ``version``, so the content hash the gates and the approval use covers it). Publishing
+  publishes its renditions under ``published/<slug>/img-<hash>...webp`` and rewrites it to
+  ``/blog-media/<slug>/...``.
 - :func:`edit_illustration_alt`: the candidate's alt text, and the same alt text wherever the
   image is used (the hero media, the body's image: a body change is a new version).
 - :func:`discard_illustration`: removes an unused candidate (one that is the hero or in the
@@ -45,6 +48,7 @@ from blogwriter.domain.base import to_iso
 from blogwriter.domain.common import MediaRef
 from blogwriter.domain.docstore import DEFAULT_CAS_ATTEMPTS, Stored, read_doc, replace_doc
 from blogwriter.domain.states import ArticleStatus, WriterConflict, check_article_writer
+from blogwriter.publish.escape import format_link_title
 
 __all__ = [
     "MAX_MEDIA",
@@ -184,12 +188,15 @@ def markdown_headings(markdown: str) -> list[str]:
     return headings
 
 
-def image_markdown(alt_text: str, src: str) -> str:
+def image_markdown(alt_text: str, src: str, title: str | None = None) -> str:
     """``![alt](src)`` with the alt text escaped for the article dialect (brackets as
-    ``&#91;``/``&#93;``, markup characters backslash-escaped), so it stays plain text."""
+    ``&#91;``/``&#93;``, markup characters backslash-escaped), so it stays plain text; with a
+    ``title`` (an illustration's caption, which the portfolio shows under the image),
+    ``![alt](src "title")``, the title on one line and written as the dialect's writer does."""
     escaped = _ALT_SPECIAL_RE.sub(r"\\\1", clean_alt_text(alt_text))
     escaped = escaped.replace("[", "&#91;").replace("]", "&#93;")
-    return f"![{escaped}]({src})"
+    line = " ".join(_CONTROL_RE.sub(" ", title).split()) if title is not None else ""
+    return f"![{escaped}]({src} {format_link_title(line)})" if line else f"![{escaped}]({src})"
 
 
 def insert_after_heading(markdown: str, heading: str, block: str) -> str:
@@ -208,11 +215,12 @@ def insert_after_heading(markdown: str, heading: str, block: str) -> str:
 
 def _image_pattern(name: str) -> re.Pattern[str]:
     """``![alt](/api/media/<name> "title"?)``; the alt may hold escapes and one level of
-    balanced brackets (the normalizer writes brackets as entities, but be lenient)."""
+    balanced brackets (the normalizer writes brackets as entities, but be lenient), the title
+    escaped quotes and backslashes."""
     src = re.escape(f"{MediaRef.URL_PREFIX}{name}")
     plain = r"\\.|[^\[\]\\]"
     alt = rf"(?:{plain}|\[(?:{plain})*\])*"
-    return re.compile(rf'!\[({alt})\]\({src}((?:\s+"[^"]*")?)\)')
+    return re.compile(rf'!\[({alt})\]\({src}((?:\s+"(?:\\.|[^"\\])*")?)\)')
 
 
 def _replace_alt(markdown: str, name: str, alt_text: str) -> str:
@@ -376,17 +384,18 @@ async def insert_illustration(
     if_match: str,
     now: datetime,
 ) -> SavedArticle:
-    """Insert the candidate after ``heading`` as ``![alt](/api/media/<name>)`` (its own
-    paragraph), through :func:`owner_save`: normalized, a new version, so the content hash
-    (gates, approval) covers it. :class:`IllustrationInserted` when the body shows it already,
-    :class:`HeadingNotFound` when no h2-h4 heading has that text."""
+    """Insert the candidate after ``heading`` as ``![alt](/api/media/<name> "caption")`` (its
+    own paragraph; no title without a caption), through :func:`owner_save`: normalized, a new
+    version, so the content hash (gates, approval) covers it. :class:`IllustrationInserted`
+    when the body shows it already, :class:`HeadingNotFound` when no h2-h4 heading has that
+    text."""
     current = await _owner_current(store, article_id, if_match)
     doc = current.doc
     candidate = _candidate(doc, illustration_id)
     src = candidate.media.url
     if src in doc.markdown:
         raise IllustrationInserted("the body already shows this image")
-    block = image_markdown(candidate.alt_text, src)
+    block = image_markdown(candidate.alt_text, src, candidate.caption)
     markdown = insert_after_heading(doc.markdown, heading, block)
     saved = await owner_save(
         store,

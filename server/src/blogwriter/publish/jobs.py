@@ -62,6 +62,21 @@ or 410; then the IndexNow ping of the article URL, its previous slugs, the home 
 (``published-blogs-staging``; the same ``slug_taken`` check), ``dispatch`` (the preview
 workflow; ``correlation`` only).
 
+``publish.rerender`` (``RerenderInput``, id ``rerender_job_id(articleId, sha)``, re-runs
+``-r<n>``): a live article rendered again in place (:mod:`blogwriter.publish.rerender`), never
+moving the article. ``render`` (still published at the job's content, version and last
+publication, else ``superseded``; the render of the live page it replaces pinned in its output;
+the assets as above), ``upsert`` (the merge of the live document with the new render:
+superseded, text guard, compare-and-swap; ``published-blogs-staging`` on a dry run),
+``refresh`` (revalidate the portfolio in this replica, else dispatch the build and wait for it;
+the preview workflow on a dry run), ``verify`` (the page carries the written ``updatedAt``, or a
+later one whose document still carries this render; then IndexNow for the article URL),
+``finalize`` (``entity.changed``, push). A live page that already carried the render
+(``changed: false``) skips the refresh, the verification, IndexNow and the push. Its failures
+alert (``publish_failed``; a dry run's do not) and push; ``superseded`` (the article moved on)
+is only logged, ``page_mismatch`` (the live page no longer matches the article, still
+published in sync) alerts; the article stays published.
+
 **Any failure** after ``check`` (a ``JobFailed``, or an error on the last attempt) moves the
 article publishing/unpublishing -> publish_failed with ``lastError``, emits
 ``emit_alert("publish_failed", articleId)``, pushes and releases the run's first-publish
@@ -79,11 +94,12 @@ and step outputs hold references, never content. Nothing here calls a model.
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Final, Literal, cast
+from typing import Any, Final, Literal, cast
 
 from pydantic import JsonValue, ValidationError
 
@@ -91,7 +107,12 @@ from blogwriter.articles import transition
 from blogwriter.core.egress import EgressBlockedError, EgressError
 from blogwriter.core.logging import register_log_fields
 from blogwriter.db import Conflict, NotFound, Store, StoreError
-from blogwriter.domain.articles import Article, Correction, has_published_marker
+from blogwriter.domain.articles import (
+    Article,
+    Correction,
+    PublishedAsset,
+    has_published_marker,
+)
 from blogwriter.domain.base import parse_iso, to_iso
 from blogwriter.domain.common import Citation as SourceCitation
 from blogwriter.domain.compose import (
@@ -122,10 +143,12 @@ from blogwriter.domain.jobtypes import (
     ENTITY_CHANGED,
     PUBLISH_ARTICLE,
     PUBLISH_MAX_LATENESS,
+    PUBLISH_RERENDER,
     PUBLISH_STAGING,
     PUBLISH_UNPUBLISH,
     ArticleJobInput,
     PublishInput,
+    RerenderInput,
     entity_changed,
 )
 from blogwriter.domain.ports import RenderFailed, ScheduleEntry, Services
@@ -167,6 +190,7 @@ from blogwriter.publish.published import (
     ContractViolation,
     PublishedContainer,
     read_published,
+    update_published,
     validate_document,
     write_published,
 )
@@ -176,6 +200,13 @@ from blogwriter.publish.rate import (
     reserve_first_publish,
 )
 from blogwriter.publish.renderer import RenderedArticle, render_article
+from blogwriter.publish.rerender import (
+    RenderSuperseded,
+    TextChanged,
+    merge_render,
+    render_digest,
+    text_drift,
+)
 from blogwriter.publish.screen import (
     FORBIDDEN_TOPIC_PROBLEM,
     acknowledged_topics,
@@ -199,6 +230,7 @@ __all__ = [
     "FIND_RUN_TIMEOUT",
     "PORTFOLIO_PROMPT",
     "PUBLISH_STEPS",
+    "RERENDER_STEPS",
     "STAGING_STEPS",
     "UNPUBLISH_STEPS",
     "PublishRuntime",
@@ -210,6 +242,7 @@ S = ArticleStatus
 PUBLISH_STEPS: Final = ("check", "render", "upsert", "dispatch", "wait_build", "verify", "finalize")
 UNPUBLISH_STEPS: Final = ("upsert", "dispatch", "wait_build", "verify", "finalize")
 STAGING_STEPS: Final = ("render", "upsert", "dispatch")
+RERENDER_STEPS: Final = ("render", "upsert", "refresh", "verify", "finalize")
 FIND_RUN_TIMEOUT: Final = timedelta(minutes=5)
 """How long ``dispatch`` looks for the run GitHub creates for a dispatch."""
 FIND_RUN_GRACE: Final = timedelta(minutes=1)
@@ -223,7 +256,16 @@ type Operation = Literal["publish", "unpublish"]
 
 _logger: Final = logging.getLogger("blogwriter.publish.jobs")
 register_log_fields(
-    "article_id", "job_id", "publish_code", "run_id", "assets", "operation", "polls"
+    "article_id",
+    "job_id",
+    "publish_code",
+    "run_id",
+    "assets",
+    "operation",
+    "polls",
+    "dry_run",
+    "changed",
+    "passages",
 )
 
 _HOLD_DETAIL: Final[dict[str, str]] = {
@@ -266,6 +308,20 @@ _HOLD_DETAIL: Final[dict[str, str]] = {
     ),
     "portfolio_not_configured": "Publishing to the portfolio is not configured.",
 }
+_SUPERSEDED_PAGE: Final = (
+    "The live page no longer holds the article's last published content (a correction or an "
+    "unpublish took over, or the page was written another way). Nothing was written."
+)
+_REPLACED_PAGE: Final = (
+    "The page was taken down or published again before it showed the new render (an unpublish "
+    "or a correction took over)."
+)
+_PAGE_MISMATCH: Final = (
+    "The live page does not hold what publishing this article wrote, though the article is "
+    "still published at that content (the page was written another way, or the article no "
+    "longer composes the same document). Nothing was written; publish the article again to "
+    "bring its page back in line."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -298,7 +354,8 @@ class _Env:
 
 
 def register_jobs(registry: JobRegistry, *, runtime: PublishRuntime | None = None) -> None:
-    """Register ``publish.article``, ``publish.unpublish`` and ``publish.staging``."""
+    """Register ``publish.article``, ``publish.unpublish``, ``publish.staging`` and
+    ``publish.rerender``."""
     jobs = _PublishJobs(runtime or PublishRuntime())
     registry.register(
         PUBLISH_ARTICLE,
@@ -330,6 +387,16 @@ def register_jobs(registry: JobRegistry, *, runtime: PublishRuntime | None = Non
             Step("dispatch", jobs.staging_dispatch),
         ],
     )
+    registry.register(
+        PUBLISH_RERENDER,
+        [
+            Step("render", jobs.rerender_guarded(jobs.rerender_render)),
+            Step("upsert", jobs.rerender_guarded(jobs.rerender_upsert)),
+            Step("refresh", jobs.rerender_guarded(jobs.rerender_refresh)),
+            Step("verify", jobs.rerender_guarded(jobs.rerender_verify)),
+            Step("finalize", jobs.rerender_guarded(jobs.rerender_finalize)),
+        ],
+    )
 
 
 def schedule_entries(cadence: CadenceSettings) -> list[ScheduleEntry]:
@@ -354,6 +421,31 @@ def _publish_input(ctx: StepContext) -> PublishInput:
         return PublishInput.from_json(ctx.input)
     except (ValueError, ValidationError):
         raise JobFailed("invalid_input") from None
+
+
+def _rerender_input(ctx: StepContext) -> RerenderInput:
+    try:
+        return RerenderInput.from_json(ctx.input)
+    except (ValueError, ValidationError):
+        raise JobFailed("invalid_input") from None
+
+
+def _rerender_ready(article: Article, inp: RerenderInput) -> bool:
+    """Whether ``article`` is still published and live at the content and version a re-render
+    was asked for, that content is the one last published (nothing waits for a correction) and
+    it was not published again since (a correction cycle that changed no content included)."""
+    publish = article.publish
+    sha = article.compute_sha256()
+    return (
+        article.status is S.PUBLISHED
+        and publish.live
+        and publish.slug is not None
+        and publish.slug == article.meta.slug
+        and publish.published_at is not None
+        and article.version == inp.version == publish.last_published_version
+        and sha == inp.content_sha256 == publish.last_published_sha256
+        and publish.last_published_at == inp.last_published_at
+    )
 
 
 def _minor(ctx: StepContext) -> bool:
@@ -1343,48 +1435,71 @@ class _PublishJobs:
         run_value = state.get("runId", dispatched)
         if not isinstance(run_value, int):
             raise JobFailed("invalid_state", "The dispatch step left no run.")
-        run_id = run_value
+
+        async def redispatched(run_id: int) -> None:
+            await self._update_publish(
+                ctx, env, article.id, operation, portfolio_run_id=str(run_id)
+            )
+
         async with self._client(settings) as client:
-            if state.get("failed"):
-                # The job was retried after its build failed or timed out: build again.
-                count = state.get("redispatches", 0)
-                attempt = (count if isinstance(count, int) else 0) + 1
-                found = await self._dispatch_run(
-                    ctx, env, client, workflow, find=True, suffix=f"-{attempt}"
-                )
-                if found is None:
-                    raise JobFailed("run_not_found", "The portfolio build did not start.")
-                run_id = found
-                state = {
-                    "runId": run_id,
-                    "startedAt": to_iso(self._now(env)),
-                    "redispatches": attempt,
-                }
-                await ctx.checkpoint(state)
-                await self._update_publish(
-                    ctx, env, article.id, operation, portfolio_run_id=str(run_id)
-                )
-            elif "startedAt" not in state:
-                state = {"runId": run_id, "startedAt": to_iso(self._now(env))}
-                await ctx.checkpoint(state)
-            started = _text(state.get("startedAt"), "startedAt")
-            deadline = parse_iso(started) + timedelta(seconds=settings.build_timeout_seconds)
-            while True:
-                try:
-                    status, conclusion = await client.run_status(run_id)
-                except PortfolioError as exc:
-                    if not exc.transient:
-                        raise _portfolio_failure(exc) from None
-                    status, conclusion = "unknown", None
-                if status == "completed":
-                    if conclusion == "success":
-                        return {"runId": run_id, "conclusion": "success"}
-                    await ctx.checkpoint({**state, "failed": "build_failed"})
-                    raise JobFailed("build_failed", "The portfolio build failed.")
-                if self._now(env) >= deadline:
-                    await ctx.checkpoint({**state, "failed": "build_timeout"})
-                    raise JobFailed("build_timeout", "The portfolio build took too long.")
-                await self.runtime.sleep(settings.poll_seconds)
+            return await self._await_build(
+                ctx, env, client, workflow, state, run_value, redispatched=redispatched
+            )
+
+    async def _await_build(
+        self,
+        ctx: StepContext,
+        env: _Env,
+        client: PortfolioClient,
+        workflow: str,
+        state: dict[str, JsonValue],
+        run_id: int,
+        *,
+        redispatched: Callable[[int], Awaitable[None]] | None = None,
+    ) -> JsonValue:
+        """Poll the portfolio build ``run_id`` until it concludes (``build_failed``,
+        ``build_timeout``; ``state`` is the step's checkpoint). A step retried after its build
+        failed or timed out dispatches the build again first (``redispatched`` hears of it)."""
+        settings = env.settings
+        if state.get("failed"):
+            # The job was retried after its build failed or timed out: build again.
+            count = state.get("redispatches", 0)
+            attempt = (count if isinstance(count, int) else 0) + 1
+            found = await self._dispatch_run(
+                ctx, env, client, workflow, find=True, suffix=f"-{attempt}"
+            )
+            if found is None:
+                raise JobFailed("run_not_found", "The portfolio build did not start.")
+            run_id = found
+            state = {
+                "runId": run_id,
+                "startedAt": to_iso(self._now(env)),
+                "redispatches": attempt,
+            }
+            await ctx.checkpoint(state)
+            if redispatched is not None:
+                await redispatched(run_id)
+        elif "startedAt" not in state:
+            state = {"runId": run_id, "startedAt": to_iso(self._now(env))}
+            await ctx.checkpoint(state)
+        started = _text(state.get("startedAt"), "startedAt")
+        deadline = parse_iso(started) + timedelta(seconds=settings.build_timeout_seconds)
+        while True:
+            try:
+                status, conclusion = await client.run_status(run_id)
+            except PortfolioError as exc:
+                if not exc.transient:
+                    raise _portfolio_failure(exc) from None
+                status, conclusion = "unknown", None
+            if status == "completed":
+                if conclusion == "success":
+                    return {"runId": run_id, "conclusion": "success"}
+                await ctx.checkpoint({**state, "failed": "build_failed"})
+                raise JobFailed("build_failed", "The portfolio build failed.")
+            if self._now(env) >= deadline:
+                await ctx.checkpoint({**state, "failed": "build_timeout"})
+                raise JobFailed("build_timeout", "The portfolio build took too long.")
+            await self.runtime.sleep(settings.poll_seconds)
 
     async def wait_build_publish(self, ctx: StepContext) -> JsonValue:
         return await self._wait_build(ctx, "publish")
@@ -1398,11 +1513,11 @@ class _PublishJobs:
         env: _Env,
         url: str,
         slug: str,
-        done: Callable[[int, bytes], bool],
+        done: Callable[[int, bytes], Awaitable[bool]],
     ) -> None:
         """GET the article page (cache-busted) until ``done(status, body)`` or the verify
         timeout: from the portfolio in this replica when it runs here, else ``url`` (the public
-        site) through the egress helper."""
+        site) through the egress helper. ``done`` may raise ``JobFailed`` to stop."""
         state: dict[str, JsonValue] = _checkpoint(ctx)
         if state.get("failed") or "startedAt" not in state:
             state = {"startedAt": to_iso(self._now(env))}
@@ -1428,7 +1543,7 @@ class _PublishJobs:
                     except EgressError:
                         response = None
                     answer = None if response is None else (response.status, response.content)
-                if answer is not None and done(*answer):
+                if answer is not None and await done(*answer):
                     _logger.info("publish_verified", extra={"job_id": ctx.job_id, "polls": polls})
                     return
                 if self._now(env) >= deadline:
@@ -1447,7 +1562,7 @@ class _PublishJobs:
         updated_at = _text(upserted.get("updatedAt"), "updatedAt")
         url = _article_url(env.settings, slug)
 
-        def live(status: int, body: bytes) -> bool:
+        async def live(status: int, body: bytes) -> bool:
             return status == 200 and has_published_marker(body, updated_at)
 
         await self._poll_page(ctx, env, url, slug, live)
@@ -1463,7 +1578,7 @@ class _PublishJobs:
         return {"url": url, "verifiedAt": verified_at, "indexnow": indexnow}
 
     async def _indexnow(
-        self, ctx: StepContext, env: _Env, urls: Sequence[str], operation: Operation
+        self, ctx: StepContext, env: _Env, urls: Sequence[str], operation: str
     ) -> JsonValue:
         """Tell IndexNow which pages the verified change touched: best effort, never raises
         (a resumed step may ping again, which is harmless)."""
@@ -1547,7 +1662,7 @@ class _PublishJobs:
         slug = _text(_output(ctx, "upsert").get("slug"), "slug")
         url = _article_url(env.settings, slug)
 
-        def gone(status: int, body: bytes) -> bool:
+        async def gone(status: int, body: bytes) -> bool:
             return status in _GONE
 
         await self._poll_page(ctx, env, url, slug, gone)
@@ -1641,3 +1756,350 @@ class _PublishJobs:
             await self._dispatch_run(ctx, env, client, workflow, find=False)
         correlation = ctx.remote_ids.get("correlation")
         return {"correlationId": correlation}
+
+    # ---------------------------------------------------------------------- publish.rerender
+
+    def rerender_guarded(
+        self, step: Callable[[StepContext], Awaitable[JsonValue]]
+    ) -> Callable[[StepContext], Awaitable[JsonValue]]:
+        """Run a ``publish.rerender`` step; on a failure alert and push (:meth:`_rerender_failed`).
+        The article is never moved: it stays published. ``superseded`` (a correction or an
+        unpublish took over) is only logged."""
+
+        async def run(ctx: StepContext) -> JsonValue:
+            try:
+                return await step(ctx)
+            except JobFailed as exc:
+                if exc.code == "superseded":
+                    _logger.info("rerender_superseded", extra={"job_id": ctx.job_id})
+                else:
+                    await self._rerender_failed(ctx, exc.code)
+                raise
+            except (ClaimLost, JobDeferred):
+                raise
+            except Exception as exc:
+                if not await self._last_attempt(ctx):
+                    raise
+                code = "rerender_error"
+                _logger.warning(
+                    "publish_step_error",
+                    extra={
+                        "job_id": ctx.job_id,
+                        "publish_code": code,
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                await self._rerender_failed(ctx, code)
+                raise JobFailed(code, "Re-rendering hit an unexpected error.") from None
+
+        return run
+
+    async def _rerender_failed(self, ctx: StepContext, code: str) -> None:
+        """The ``publish_failed`` alert and a push for a failed re-render (best effort, never
+        hides the failure). A dry run changed nothing live: no alert, a push of its own."""
+        try:
+            inp: RerenderInput | None = _rerender_input(ctx)
+        except JobFailed:
+            inp = None
+        article_id = inp.article_id if inp is not None else None
+        dry_run = inp is not None and inp.dry_run
+        if not dry_run:
+            emit_alert("publish_failed", article_id)
+        _logger.warning(
+            "rerender_failed",
+            extra={
+                "article_id": article_id,
+                "job_id": ctx.job_id,
+                "publish_code": code,
+                "dry_run": dry_run,
+            },
+        )
+        if article_id is None:
+            return
+        try:
+            env = self._env()
+            article = (await _read_article(env.store, article_id)).doc
+        except (JobFailed, JobDeferred, StoreError):
+            return
+        await self._push(
+            env, "Re-render preview failed: " if dry_run else "Re-render failed: ", article
+        )
+
+    async def _rerender_article(self, env: _Env, inp: RerenderInput) -> Article:
+        """The article while it is still published at the content being re-rendered
+        (:func:`_rerender_ready`), else ``superseded``."""
+        article = (await _read_article(env.store, inp.article_id)).doc
+        if not _rerender_ready(article, inp):
+            raise JobFailed(
+                "superseded",
+                "The article changed, was published again or was unpublished after the "
+                "re-render was asked for.",
+            )
+        return article
+
+    async def _page_moved(self, env: _Env, inp: RerenderInput, detail: str) -> JobFailed:
+        """The live page is not the one being re-rendered: ``superseded`` (``detail``) when the
+        article moved on too (a correction or an unpublish took over, nothing to tell), else
+        ``page_mismatch``: the article is still published in sync, yet its page is not what
+        publishing it wrote (written another way, or the article no longer composes the same
+        document). That fails with an alert, so a re-render is never skipped silently."""
+        article = (await _read_article(env.store, inp.article_id)).doc
+        if not _rerender_ready(article, inp):
+            return JobFailed("superseded", detail)
+        _logger.warning("rerender_page_mismatch", extra={"article_id": inp.article_id})
+        return JobFailed("page_mismatch", _PAGE_MISMATCH)
+
+    async def _live_render(self, env: _Env, inp: RerenderInput, article: Article) -> str:
+        """The render (:func:`render_digest`) of the live page a re-render replaces."""
+        slug = article.publish.slug
+        page = await read_published(env.store, PUBLISHED_CONTAINER, slug) if slug else None
+        if page is None or page.get("status") != "published":
+            raise await self._page_moved(env, inp, _SUPERSEDED_PAGE)
+        return await asyncio.to_thread(render_digest, page)
+
+    async def _rerendered(
+        self, env: _Env, article: Article, prepared: PreparedAssets
+    ) -> dict[str, object]:
+        """The document a publish of ``article`` would write now, validated and screened: the
+        render merged into the live page."""
+        return await self._build(
+            env,
+            article,
+            prepared,
+            corrections=article.corrections,
+            # The content is the one last published: the recorded date stands.
+            modified_at=content_modified_at(article, env.now, minor=True),
+        )
+
+    async def _text_changed(
+        self, ctx: StepContext, slug: str, old: str, rendered: dict[str, object]
+    ) -> JobFailed:
+        """Record where the new render's text differs in the step output; the failure."""
+        new = rendered.get("htmlContent")
+        drift = await asyncio.to_thread(text_drift, old, new if isinstance(new, str) else "")
+        await ctx.checkpoint({"slug": slug, "textChanged": drift})
+        _logger.warning(
+            "rerender_text_changed",
+            extra={"job_id": ctx.job_id, "passages": drift.get("passages")},
+        )
+        return JobFailed(
+            "rerender_text_changed",
+            "The new render would change the article's text, so nothing was written. The upsert "
+            "step's output shows the first differences.",
+        )
+
+    async def _record_assets(
+        self, env: _Env, inp: RerenderInput, assets: list[PublishedAsset]
+    ) -> None:
+        """``publish.assets`` follow the live page, by compare-and-swap and only while the
+        article is still published at the re-rendered content (nothing else of it changes)."""
+        stamp = to_iso(self._now(env))
+
+        def mutate(doc: Article) -> Article | None:
+            if doc.publish.assets == assets or not _rerender_ready(doc, inp):
+                return None
+            publish = doc.publish.model_copy(update={"assets": assets})
+            return doc.model_copy(
+                update={"publish": publish, "updated_at": stamp, "updated_by": "system"}
+            )
+
+        await update_doc(env.store, Article, inp.article_id, mutate)
+
+    async def rerender_render(self, ctx: StepContext) -> JsonValue:
+        """The assets of the new render, and the render of the live page it replaces (``base``,
+        :func:`render_digest`): the upsert writes over that page only."""
+        env = self._env()
+        inp = _rerender_input(ctx)
+        article = await self._rerender_article(env, inp)
+        base = await self._live_render(env, inp, article)
+        prepared = await self._prepare(env, article)
+        await self._rerendered(env, article, prepared)  # fail early
+        _logger.info(
+            "rerender_assets_ready",
+            extra={"article_id": article.id, "job_id": ctx.job_id, "assets": len(prepared.assets)},
+        )
+        return {**prepared.to_json(), "base": base}
+
+    async def rerender_upsert(self, ctx: StepContext) -> JsonValue:
+        """The merge of the live page with the new render (:mod:`blogwriter.publish.rerender`),
+        written in place by compare-and-swap, or to the staging container on a dry run.
+        ``changed`` says whether the live page showed another render when the job began (a step
+        resumed after its write still says so)."""
+        env = self._env()
+        inp = _rerender_input(ctx)
+        article = await self._rerender_article(env, inp)
+        prepared = self._prepared(ctx, article)
+        base = _text(_output(ctx, "render").get("base"), "base")
+        rendered = await self._rerendered(env, article, prepared)
+        ours = await asyncio.to_thread(render_digest, rendered)
+        slug = prepared.slug
+        try:
+            live = await env.store.read(PUBLISHED_CONTAINER, slug)
+        except NotFound:
+            raise await self._page_moved(env, inp, _SUPERSEDED_PAGE) from None
+
+        def merge(body: dict[str, Any], *, text_checked: bool = False) -> dict[str, Any] | None:
+            # The write instant is read at the write (the compare-and-swap may run it again).
+            return merge_render(
+                body, rendered, base=base, now=self._now(env), text_checked=text_checked
+            )
+
+        try:
+            merged = await asyncio.to_thread(merge, copy.deepcopy(live.body))
+        except RenderSuperseded:
+            raise await self._page_moved(env, inp, _SUPERSEDED_PAGE) from None
+        except TextChanged as exc:
+            raise await self._text_changed(ctx, slug, exc.old, rendered) from None
+        if merged is not None:
+            screened = merged
+            blocked = await self._screen(env, lambda: document_texts(screened))
+            if blocked is not None:
+                raise JobFailed(blocked, _HOLD_DETAIL[blocked])
+        result: dict[str, JsonValue] = {"slug": slug, "changed": base != ours, "render": ours}
+        if inp.dry_run:
+            staged = merged if merged is not None else copy.deepcopy(live.body)
+            await self._write(env, STAGING_CONTAINER, staged, "upsert")
+            blobs: list[JsonValue] = [asset.blob for asset in prepared.assets]
+            result.update(
+                {
+                    "updatedAt": _updated_at(staged),
+                    "dryRun": True,
+                    "container": STAGING_CONTAINER,
+                    "blobs": blobs,
+                }
+            )
+            return result
+        written: dict[str, Any] = live.body
+        if merged is not None:
+            await self._rerender_article(env, inp)  # still ours right before the write
+
+            def swap(body: dict[str, Any]) -> dict[str, Any] | None:
+                # On the event loop: only the page checked above (its render is ``base``) is
+                # written over, so its text guard is not run again.
+                return merge(body, text_checked=True)
+
+            try:
+                stored = await update_published(
+                    env.store, PUBLISHED_CONTAINER, slug, swap, now=self._now(env)
+                )
+            except (NotFound, RenderSuperseded):
+                raise await self._page_moved(env, inp, _SUPERSEDED_PAGE) from None
+            except ContractViolation:
+                raise JobFailed(
+                    "contract_invalid", "The published document breaks the contract."
+                ) from None
+            except ContractUnavailableError:
+                raise JobFailed("contract_unavailable") from None
+            written = stored.body
+        await self._record_assets(env, inp, list(prepared.assets))
+        result["updatedAt"] = _updated_at(written)
+        _logger.info(
+            "rerender_written",
+            extra={"article_id": article.id, "job_id": ctx.job_id, "changed": base != ours},
+        )
+        return result
+
+    async def rerender_refresh(self, ctx: StepContext) -> JsonValue:
+        """Make the site show the new render: the portfolio in this replica revalidates the
+        article, else the GitHub build is dispatched and awaited (a retry after a failed build
+        builds again); nothing when the live page carried it already. A dry run dispatches the
+        preview workflow when one is configured."""
+        env = self._env()
+        inp = _rerender_input(ctx)
+        settings = env.settings
+        if inp.dry_run:
+            preview = settings.preview_workflow
+            if not settings.preview_configured or preview is None:
+                return {"preview": "not_configured"}
+            async with self._client(settings) as client:
+                await self._dispatch_run(ctx, env, client, preview, find=False)
+            return {"preview": "dispatched", "correlationId": ctx.remote_ids.get("correlation")}
+        if _output(ctx, "upsert").get("changed") is not True:
+            return {"skipped": "unchanged"}
+        if settings.local_site:
+            return await self._revalidate(ctx, env)
+        workflow = settings.portfolio_workflow
+        if not settings.portfolio_configured or workflow is None:
+            raise JobFailed("portfolio_not_configured", _HOLD_DETAIL["portfolio_not_configured"])
+        async with self._client(settings) as client:
+            dispatched = await self._dispatch_run(ctx, env, client, workflow, find=True)
+            if dispatched is None:
+                raise JobFailed("run_not_found", "The portfolio build did not start.")
+            state: dict[str, JsonValue] = _checkpoint(ctx)
+            run_value = state.get("runId", dispatched)
+            if not isinstance(run_value, int):
+                raise JobFailed("invalid_state", "The refresh step lost its run.")
+            return await self._await_build(ctx, env, client, workflow, state, run_value)
+
+    async def rerender_verify(self, ctx: StepContext) -> JsonValue:
+        """The page carries the written ``updatedAt``, or a later one (an in-place metadata
+        refresh after it) whose document still carries this render; then IndexNow hears about
+        the article URL. Nothing to check on a dry run, or when the live page carried the render
+        already (no IndexNow ping either: nothing changed)."""
+        env = self._env()
+        inp = _rerender_input(ctx)
+        if inp.dry_run:
+            return {"dryRun": True}
+        upserted = _output(ctx, "upsert")
+        if upserted.get("changed") is not True:
+            return {"skipped": "unchanged"}
+        slug = _text(upserted.get("slug"), "slug")
+        updated_at = _text(upserted.get("updatedAt"), "updatedAt")
+        ours = _text(upserted.get("render"), "render")
+        url = _article_url(env.settings, slug)
+
+        async def live(status: int, body: bytes) -> bool:
+            if status == 200 and has_published_marker(body, updated_at):
+                return True
+            stored = await read_published(env.store, PUBLISHED_CONTAINER, slug)
+            if stored is None or stored.get("status") != "published":
+                raise await self._page_moved(env, inp, _REPLACED_PAGE)
+            later = stored.get("updatedAt")
+            if not isinstance(later, str) or later <= updated_at:
+                return False
+            if render_digest(stored) != ours:
+                raise await self._page_moved(env, inp, _REPLACED_PAGE)
+            return status == 200 and has_published_marker(body, later)
+
+        await self._poll_page(ctx, env, url, slug, live)
+        verified_at = to_iso(self._now(env))
+        indexnow = await self._indexnow(ctx, env, [url], "rerender")
+        return {"url": url, "verifiedAt": verified_at, "indexnow": indexnow}
+
+    async def rerender_finalize(self, ctx: StepContext) -> JsonValue:
+        env = self._env()
+        inp = _rerender_input(ctx)
+        article = (await _read_article(env.store, inp.article_id)).doc
+        upserted = _output(ctx, "upsert")
+        slug = _text(upserted.get("slug"), "slug")
+        result: dict[str, JsonValue] = {
+            "articleId": article.id,
+            "slug": slug,
+            "changed": upserted.get("changed") is True,
+            "updatedAt": upserted.get("updatedAt"),
+        }
+        if inp.dry_run:
+            result.update(
+                {
+                    "dryRun": True,
+                    "container": STAGING_CONTAINER,
+                    "documentId": slug,
+                    "blobs": upserted.get("blobs"),
+                    "preview": _output(ctx, "refresh").get("preview"),
+                }
+            )
+            await self._push(env, "Re-render preview ready: ", article)
+            return result
+        await self._changed(ctx, article.id)
+        if result["changed"]:  # nothing to tell when the page carried the render already
+            await self._push(env, "Re-rendered: ", article)
+        _logger.info(
+            "article_rerendered",
+            extra={
+                "article_id": article.id,
+                "job_id": ctx.job_id,
+                "changed": result["changed"],
+                "operation": "rerender",
+            },
+        )
+        return result

@@ -40,9 +40,30 @@ renderer installed by the lifecycle (or a lazily created one); `Renderer` has th
 | `carousel_preview_html(spec, brand)` | `str` | The exact HTML `render_carousel` prints. Needs Chromium only for diagram slides |
 | `render_image_card(slide, brand, *, lang="en")` | PNG 1080x1350 | Any slide type; no slide number |
 | `render_og_image(title, subtitle, pillar_label, brand, *, lang="en")` | PNG 1200x630 | `subtitle`/`pillar_label` may be `None`; bad text raises `pydantic.ValidationError` |
-| `render_mermaid_svg(source, *, brand=None, font_size=16)` | `str` | Sanitised SVG, Inter embedded, explicit size |
-| `render_mermaid_png(source, width, *, brand=None, font_size=16)` | PNG | Exactly `width` px wide |
-| `render_mermaid(source, *, brand=None, font_size=16, png_width=None)` | `MermaidDiagram` | SVG, size, neutralisation warnings (for the editor), optional PNG |
+| `render_mermaid_svg(source, *, brand=None, font_size=16)` | `str` | Sanitised SVG, an Inter subset embedded, explicit size |
+| `render_mermaid_png(source, width, *, brand=None, font_size=16)` | PNG | Exactly `width` px wide, drawn as written (never turned) |
+| `render_mermaid(source, *, brand=None, font_size=16, png_width=None, measure=True)` | `MermaidDiagram` | SVG, size, neutralisation warnings (for the editor), optional PNG, measured `label_px` (and `phone_label_px` in the 309 px phone column; `None` with `measure=False` unless the turn measured it), `turned` |
+
+These three are the article path. The SVG embeds both text weights cut down (fontTools, WOFF2)
+to the code points its text draws, plus U+0020/U+00A0 and the 31 letters of FreeType's Latin
+blue strings (the auto-hinter's reference letters: `THEZOCQS HEZLOCUS fijkdbh uvxzoesc nrxzoesc
+pqgjy`), so Linux browsers hint a subset like the full face
+(`fonts.subset_font_face_css`): 3-5 KB per face instead of 110 KB, so a diagram is 20-35 KB
+instead of 320 KB. The subset keeps
+the glyphs' outlines, advances and kerning, the default features (`kern liga ccmp locl mark
+mkmk`; `calt` stays off), no hinting (Inter has none) and the face's timestamp: the same text
+gives the same bytes, and Chromium draws the same pixels as with the full faces (tested).
+Mermaid still measures with the full faces, so layout never depends on a subset; a style that
+needs more (`font-variant`, `font-feature-settings`) keeps the full faces. An article's SVG of a
+`flowchart`/`graph` written `LR`/`RL` whose smallest label would read under 12 px in a 309 px
+phone column (`MIN_PHONE_LABEL_PX`, the lint gate's `diagram-too-wide` threshold) is drawn again
+top to bottom (header and subgraph `direction` lines rewritten inside the render, so diagram ids
+and asset keys stay), and the turned drawing wins when its smallest label is larger in that
+column (a tie keeps the author's). The labels are measured only when that decision or the caller
+(`label_px`, the lint gate) needs them. A PNG (`render_mermaid_png`, the pipeline's draft media)
+is always drawn as written: a turned drawing is tall and narrow, and scaled up to the PNG's width
+a long chain would pass the 12 MP raster budget. Carousel and image-card diagrams are unchanged:
+full faces, the author's direction.
 
 Errors (all `RenderError`): `RenderUnavailable` (no Chromium; suggest 503), `RenderTimeout`
 (504), `AssetIntegrityError` (500), and the input errors (422): `LayoutOverflowError` (text does

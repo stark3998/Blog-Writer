@@ -207,6 +207,7 @@ const JOB_TYPE_LABELS: Readonly<Record<string, string>> = {
   'publish.article': 'Publish to the portfolio',
   'publish.unpublish': 'Unpublish from the portfolio',
   'publish.staging': 'Portfolio preview build',
+  'publish.rerender': 'Re-render a live article',
   'posts.derive': 'Posts from an article',
   'posts.generate': 'Post writing',
   'posts.check': 'Post checks',

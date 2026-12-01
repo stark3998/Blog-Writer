@@ -4,12 +4,17 @@ prompt carries, the plan trimmed to what was asked, and the job type's invariant
 
 from __future__ import annotations
 
+import json
+from importlib import resources
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
 from blogwriter.ai.policy import TASK_CEILINGS, SensitivityPolicy
 from blogwriter.ai.types import MAX_IMAGE_PROMPT_CHARS, ImagePart, Sensitivity, Task
 from blogwriter.domain.articles import Article
+from blogwriter.domain.base import sha256_hex
 from blogwriter.domain.docstore import save_singleton, update_doc
 from blogwriter.domain.jobtypes import (
     ALL_JOB_TYPES,
@@ -32,9 +37,10 @@ from blogwriter.illustrations.briefs import (
     load_subject,
     plain_heading,
     plan_request,
+    shape_alt,
     shape_plan,
 )
-from blogwriter.illustrations.models import BriefOut, PlanOut, VerdictOut
+from blogwriter.illustrations.models import BriefOut, PlannedImage, PlanOut, VerdictOut
 from blogwriter.illustrations.prompting import PROMPT_NAMES, fenced, load_prompt
 from blogwriter.illustrations.testing import (
     HEADINGS,
@@ -43,6 +49,8 @@ from blogwriter.illustrations.testing import (
     seed_article,
 )
 from blogwriter.kb import kb_default
+
+GOLDENS = Path(__file__).parent / "goldens"
 
 
 def subject(**changes: object) -> Subject:
@@ -65,7 +73,8 @@ def brief(role: str = "inline", section: str = "", **changes: str) -> BriefOut:
         "section": section,
         "concept": "A narrow beam that lights one step",
         "prompt": "A narrow beam of light on a single stone step.",
-        "alt_text": "A narrow beam of light on one step.",
+        "alt_text": "A narrow scope as a beam of light on one step.",
+        "caption": "A per-call scope lights only the step the agent takes.",
     }
     values.update(changes)
     return BriefOut.model_validate(values)
@@ -140,13 +149,56 @@ def test_an_unusable_plan_is_refused() -> None:
 
 def test_prompts_stay_within_the_image_limit_whatever_the_plan_says() -> None:
     long = brief(
-        "hero", concept="c " * 400, prompt="p " * 3000, alt_text="a " * 400, section="s" * 300
+        "hero",
+        concept="c " * 400,
+        prompt="p " * 3000,
+        alt_text="a " * 400,
+        caption="k " * 400,
+        section="s" * 300,
     )
     (image,) = shape_plan(PlanOut(illustrations=[long]), subject(art_brief="b" * 500), 1)
     assert len(image.prompt) <= MAX_IMAGE_PROMPT_CHARS
     assert len(image.retry_prompt) <= MAX_IMAGE_PROMPT_CHARS
     assert len(image.alt_text) <= 200
     assert len(image.concept) <= 200
+    assert image.caption is not None
+    assert len(image.caption) <= 120
+
+
+@pytest.mark.parametrize(
+    ("written", "kept"),
+    [
+        ("Image of small glass keys in a row.", "Small glass keys in a row."),
+        ("An illustration showing\na narrow beam.", "A narrow beam."),
+        ("the PHOTOGRAPH of per-call scopes as keys", "Per-call scopes as keys"),
+        ("Per-call scopes as small glass keys.", "Per-call scopes as small glass keys."),
+        ("Imagery of keys, each fitting one door.", "Imagery of keys, each fitting one door."),
+    ],
+)
+def test_alt_text_says_what_the_image_conveys_without_an_image_of_opening(
+    written: str, kept: str
+) -> None:
+    assert shape_alt(written, 200) == kept
+    (image,) = shape_plan(PlanOut(illustrations=[brief("hero", alt_text=written)]), subject(), 1)
+    assert image.alt_text == kept
+
+
+def test_captions_are_one_plain_line_or_none() -> None:
+    planned = shape_plan(
+        PlanOut(
+            illustrations=[
+                brief("hero", caption="  Each call gets\n its own key.  "),
+                brief(section=HEADINGS[0], caption=" \n "),
+            ]
+        ),
+        subject(),
+        2,
+    )
+    assert [image.caption for image in planned] == ["Each call gets its own key.", None]
+    # A plan checkpointed before captions (plan.v1) still reads.
+    older = planned[0].model_dump(mode="json", by_alias=True)
+    del older["caption"]
+    assert PlannedImage.model_validate(older).caption is None
 
 
 def test_the_plan_request_is_public_tool_free_and_fenced() -> None:
@@ -207,16 +259,38 @@ def test_verdict_failures_name_every_failed_check() -> None:
 
 
 def test_the_prompts_are_versioned_files_with_the_rules() -> None:
-    assert PROMPT_NAMES == ("plan.v1", "check.v1")
-    plan = load_prompt("plan.v1")
-    assert plan.version == "plan.v1"
-    for rule in ("No text of any kind", "No logos", "No people's faces", "never its body"):
-        assert rule in plan.text
+    assert PROMPT_NAMES == ("plan.v2", "check.v1")
+    for version in ("plan.v1", "plan.v2"):
+        plan = load_prompt(version)
+        assert plan.version == version
+        for rule in ("No text of any kind", "No logos", "No people's faces", "never its body"):
+            assert rule in plan.text
+    current = " ".join(load_prompt("plan.v2").text.split())
+    assert "Say first what the image conveys about the article's idea, then what it shows" in (
+        current
+    )
+    assert 'Never start with "Image of"' in current
+    assert "caption: one short plain sentence (at most 120 characters)" in current
+    assert "at most 200 characters" in current
     check = load_prompt("check.v1")
     for name in ("depictsConcept", "legibleText", "logosOrBranding", "recognisablePerson"):
         assert name in check.text
     with pytest.raises(ValueError, match=r"plan\.v1"):
         load_prompt("../plan")
+
+
+def test_prompt_versions_are_pinned() -> None:
+    """Every shipped prompt file keeps its text, the retired versions too (a ``promptVersion``
+    on an older candidate still names it); the current versions are among them."""
+    golden = json.loads((GOLDENS / "prompts.json").read_text(encoding="utf-8"))
+    shipped = sorted(
+        entry.name.removesuffix(".md")
+        for entry in resources.files("blogwriter.illustrations").joinpath("prompts").iterdir()
+        if entry.name.endswith(".md")
+    )
+    assert sorted(golden) == shipped
+    assert golden == {name: sha256_hex(load_prompt(name).text) for name in shipped}
+    assert set(PROMPT_NAMES) <= set(golden)
 
 
 # --------------------------------------------------------------------------------------------

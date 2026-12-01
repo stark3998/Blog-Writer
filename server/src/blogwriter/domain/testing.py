@@ -98,6 +98,7 @@ from blogwriter.domain.ports import (
     FetchRefused,
     NotifyResult,
     RenderedCarousel,
+    RenderedDiagram,
     Services,
     Urgency,
     services_installed,
@@ -665,6 +666,7 @@ class FakeRenderService:
     """A :class:`~blogwriter.domain.ports.RenderService` returning real tiny PNG/PDF/SVG bytes.
 
     ``fail_with`` makes every render raise that exception (a :class:`RenderFailed`).
+    ``diagram`` is what ``render_mermaid_diagram`` answers (:attr:`SVG`, 16 px labels).
     """
 
     SVG: bytes = b'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>'
@@ -673,6 +675,9 @@ class FakeRenderService:
         self.calls: list[str] = []
         self.fail_with: Exception | None = None
         self.lint_findings: list[Finding] = []
+        self.diagram = RenderedDiagram(
+            svg=self.SVG, width=10, height=10, label_px=16.0, phone_label_px=16.0
+        )
 
     async def _enter(self, name: str) -> None:
         await asyncio.sleep(0)
@@ -720,6 +725,12 @@ class FakeRenderService:
     async def render_mermaid_svg(self, source: str, brand: BrandKit | None = None) -> bytes:
         await self._enter("render_mermaid_svg")
         return self.SVG
+
+    async def render_mermaid_diagram(
+        self, source: str, brand: BrandKit | None = None
+    ) -> RenderedDiagram:
+        await self._enter("render_mermaid_diagram")
+        return self.diagram
 
     async def render_mermaid_png(
         self, source: str, width: int, brand: BrandKit | None = None

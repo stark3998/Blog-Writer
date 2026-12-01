@@ -1,13 +1,17 @@
 """Test helpers for ``blogwriter.render`` (used by ``tests/render``; the app never imports this).
 
-Everything here is synchronous and small: sample brands and images, the XSS corpus, PNG, PDF and
-markup inspection, and the checks that decide whether the Chromium tests can run on this machine.
+Everything here is synchronous and small: sample brands and images, the XSS corpus, PNG, PDF,
+font and markup inspection, and the checks that decide whether the Chromium tests can run on this
+machine.
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import importlib
 import itertools
+import re
 import struct
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
@@ -26,7 +30,10 @@ __all__ = [
     "ALLOWED_TAGS",
     "PAYLOADS",
     "Canary",
+    "FontFacts",
     "chromium_installed",
+    "embedded_fonts",
+    "font_facts",
     "hostile_brand",
     "hostile_spec",
     "make_image",
@@ -38,6 +45,8 @@ __all__ = [
     "png_size",
     "sample_brand",
 ]
+
+_FONT_DATA_RE: Final = re.compile(r"url\(data:font/woff2;base64,([A-Za-z0-9+/=]+)\)")
 
 #: Hostile text for every field (the spike's XSS corpus golden).
 PAYLOADS: Final = (
@@ -208,6 +217,55 @@ def png_chunks(png: bytes) -> list[str]:
 
 def pdf_pages_text(pdf: bytes) -> list[str]:
     return list(extract_text_layer(pdf))
+
+
+@dataclass(frozen=True, slots=True)
+class FontFacts:
+    """What a font file holds (the font subset tests read it with fontTools)."""
+
+    codepoints: frozenset[int]
+    glyphs: int
+    tables: frozenset[str]
+    gsub_features: frozenset[str]
+    gpos_features: frozenset[str]
+    name_ids: frozenset[int]
+    modified: int
+    """``head.modified`` (seconds since 1904)."""
+
+
+def _features(font: Any, tag: str) -> frozenset[str]:
+    if tag not in font:
+        return frozenset()
+    table: Any = font[tag].table
+    if table.FeatureList is None:
+        return frozenset()
+    return frozenset(str(record.FeatureTag) for record in table.FeatureList.FeatureRecord)
+
+
+def font_facts(data: bytes) -> FontFacts:
+    """The code points, glyph count, tables, layout features, name ids and timestamp of a font
+    (WOFF2 included)."""
+    ttlib: Any = importlib.import_module("fontTools.ttLib")
+    font: Any = ttlib.TTFont(BytesIO(data))
+    try:
+        cmap: dict[int, str] = font.getBestCmap() or {}
+        return FontFacts(
+            codepoints=frozenset(cmap),
+            glyphs=len(font.getGlyphOrder()),
+            tables=frozenset(map(str, font.keys())),
+            gsub_features=_features(font, "GSUB"),
+            gpos_features=_features(font, "GPOS"),
+            name_ids=frozenset(int(record.nameID) for record in font["name"].names),
+            modified=int(font["head"].modified),
+        )
+    finally:
+        font.close()
+
+
+def embedded_fonts(svg: str | bytes) -> list[bytes]:
+    """The WOFF2 faces an SVG embeds as ``@font-face`` ``data:`` URIs, in order."""
+    text = svg.decode("utf-8") if isinstance(svg, bytes) else svg
+    return [base64.b64decode(payload) for payload in _FONT_DATA_RE.findall(text)]
 
 
 def make_image(

@@ -1445,7 +1445,7 @@ micro-interview -> draft -> gates -> in_review (the full chain is I-6).
 
 **Purpose.** Approve and schedule, publish (render, assets to Blob, contract-validated upsert,
 portfolio dispatch, build wait, live verification), unpublish, corrections and slug renames,
-staging previews; calibration outcome on approval.
+staging previews, in-place re-renders of live articles; calibration outcome on approval.
 
 **Files.** Add `publish/settings.py` (`PublishSettings`, absorbing `ContractSettings` with the
 same `BW_PUBLISH_CONTRACTS_DIR`), `publish/document.py` (published-blogs v2 document builder),
@@ -1478,7 +1478,8 @@ def classify_review(article: Article, gated_body: str, approved_body: str) -> Ca
 | POST | `/api/articles/{id}/unpublish` | If-Match | 202 `{jobId}` (published or publish_failed after a failed unpublish) | 409 |
 | POST | `/api/articles/{id}/staging-preview` | none | 202 `{jobId}` | 503 `portfolio_not_configured`, 409 `slug_taken` |
 | GET | `/api/articles/{id}/publish-status` | | `{status, publish: PublishState, job: {id, status, steps[]}\|null}` | |
-| PATCH | `/api/articles/{id}/published-meta` | `{seoTitle?, seoDescription?, contentModifiedAt?}` (only the fields sent; `null` clears a search field), If-Match | 200 `{article: Versioned[Article], documentEtag, site, indexnow}`: a published article's `meta.seoTitle`/`seoDescription` and `publish.contentModifiedAt` and its live document's `seo`, `contentModifiedAt` and `updatedAt`, in place (no version, no note, no gate run); then the site is revalidated (or the build dispatched) and IndexNow told about the article URL, best effort (`site`: `revalidated`, `build_dispatched`, `not_configured`, `failed`) | 409 `not_live`, `publish_in_progress`, `contract_invalid`, `blocklist_not_configured`; 422 `invalid_content_modified_at{earliest, latest}` (between the first publication and now), `confidential_text{findings[]}`, `forbidden_topic{findings[]}` (new search text: no gate runs here); 503 `contract_unavailable`, `store_unavailable` |
+| PATCH | `/api/articles/{id}/published-meta` | `{seoTitle?, seoDescription?, contentModifiedAt?, heroAlt?}` (only the fields sent; `null` clears a search field; `heroAlt`: plain text, one line, at most 300 characters, never `null`), If-Match | 200 `{article: Versioned[Article], documentEtag, site, indexnow}`: a published article's `meta.seoTitle`/`seoDescription`, `publish.contentModifiedAt` and the alt text of its hero media and of the illustration it was chosen from, and its live document's `seo`, `contentModifiedAt`, `heroImage.alt` and `updatedAt`, in place (no version, no note, no gate run; none of it is in the content hash); then the site is revalidated (or the build dispatched) and IndexNow told about the article URL, best effort (`site`: `revalidated`, `build_dispatched`, `not_configured`, `failed`) | 409 `not_live`, `publish_in_progress`, `contract_invalid`, `blocklist_not_configured`, `no_hero_image` (`heroAlt` for the typographic card, whose alt text is the title); 422 `invalid_content_modified_at{earliest, latest}` (between the first publication and now), `confidential_text{findings[]}`, `forbidden_topic{findings[]}` (new search or alt text, field `heroAlt` for the alt text: no gate runs here); 503 `contract_unavailable`, `store_unavailable` |
+| POST | `/api/articles/{id}/rerender` | `{dryRun?}` (optional), If-Match | 202 `{jobId}`: `publish.rerender` queued under `rerender_job_id(articleId, sha)` (`rerender-<articleId>-<sha16>`, re-runs `-r<n>`); the route writes nothing. `dryRun` writes the re-rendered document to `published-blogs-staging` instead of the live one (`publish.rerender`, below) | 409 `publish_in_progress`, `not_live` (published, live, with a slug and `publishedAt`), `not_in_sync` (`compute_sha256() != publish.lastPublishedSha256` or `version != publish.lastPublishedVersion`: publish a correction instead), `rerender_in_progress{jobId}` (one re-render of the content at a time), `portfolio_not_configured`, `too_many_runs`; 503 `jobs_unavailable` |
 
 Calibration on approval: `clean` when the report passed on its own, the draft is not
 review-only and `is_substantive_edit(gated body, approved body)` is false (the gated body is the
@@ -1491,9 +1492,10 @@ stays at 0: auto-publish cannot turn on before embeddings.
 
 | Type | Steps |
 |---|---|
-| `publish.article` (`PublishInput`) | `check` (article approved and `version` matches; started more than `PUBLISH_MAX_LATENESS` after `publishAt` -> hold: approved -> in_review, `lastError: publish_late`, alert and push, the owner re-approves; auto path (`publish.auto`): not paused, `veto.delivered` true and not vetoed, else -> in_review and alert; the current blocklist over what ships (`blocklist_hit`) and the employer's forbidden topics over the search metadata (`forbidden_topic`, unless an override of gate 3 acknowledged the topic); point-read `published-blogs/<slug>`: another document there and `not article.owns_slug(slug)` -> `JobFailed("slug_taken")`; a **first publish** (no `publish.publishedAt`) then reserves its place in the ledger of first publishes or holds (below): `overlap_live_article` when it overlaps a live article or another first publish under way that no override of gate 4 names, `publish_rate_limited` when `CadenceSettings.maxNewArticlesPerWeek` articles went live for the first time or reserved to in the last 7 days, unless `PublishInput.overrideRateLimit` on an owner's publish (`origin: owner`, never the auto path), `ledger_unreadable` when the ledger cannot be read (repair below); article -> publishing with `publish.lastOperation = publish` (a check that stops without moving the article on releases the run's reservation). From here the writer is `publish`: only publish fields, through `articles.transition(update=...)`), `render` (`compose_document`, `render_article`, diagrams via `render_mermaid_svg` to `published/<slug>/diagram-<id>.svg`, OG PNG, hero = the owner's `hero_image` media or else the OG PNG (alt = title); content-hashed names; build and `validate_published_doc` in a thread), `upsert` (`published-blogs`; redirect stub for a renamed slug; dated correction note), `dispatch` (record `correlation` remote id first, then dispatch; find the run id and record it), `wait_build` (poll until concluded; failure -> `JobFailed("build_failed")`), `verify` (egress GET `<site>/blog/<slug>` until the page carries the new version: `has_published_marker(page, <upserted updatedAt>)`, `VERIFY_TIMEOUT_SECONDS`; a 200 with the old page is not enough), `finalize` (published, `publish.*` fields, `publish.minor` cleared, `entity.changed`, push "Published: <title>"). Any failure: article -> publish_failed + `emit_alert("publish_failed", id)` and the run's reservation released unless the run already wrote the page; a System retry of a failed first publish reserves again before it moves the article back (a hold leaves it publish_failed with the hold code in both `lastError` fields) |
+| `publish.article` (`PublishInput`) | `check` (article approved and `version` matches; started more than `PUBLISH_MAX_LATENESS` after `publishAt` -> hold: approved -> in_review, `lastError: publish_late`, alert and push, the owner re-approves; auto path (`publish.auto`): not paused, `veto.delivered` true and not vetoed, else -> in_review and alert; the current blocklist over what ships (`blocklist_hit`) and the employer's forbidden topics over the search metadata (`forbidden_topic`, unless an override of gate 3 acknowledged the topic); point-read `published-blogs/<slug>`: another document there and `not article.owns_slug(slug)` -> `JobFailed("slug_taken")`; a **first publish** (no `publish.publishedAt`) then reserves its place in the ledger of first publishes or holds (below): `overlap_live_article` when it overlaps a live article or another first publish under way that no override of gate 4 names, `publish_rate_limited` when `CadenceSettings.maxNewArticlesPerWeek` articles went live for the first time or reserved to in the last 7 days, unless `PublishInput.overrideRateLimit` on an owner's publish (`origin: owner`, never the auto path), `ledger_unreadable` when the ledger cannot be read (repair below); article -> publishing with `publish.lastOperation = publish` (a check that stops without moving the article on releases the run's reservation). From here the writer is `publish`: only publish fields, through `articles.transition(update=...)`), `render` (`compose_document`, `render_article`, diagrams via `render_mermaid_svg` to `published/<slug>/diagram-<id>.svg`, OG PNG, hero = the owner's `hero_image` media or else the OG PNG (alt = title); an AI illustration, as the hero or in the body, is published as renditions of its stored master (`publish.renditions`, revision 7); content-hashed names; build and `validate_published_doc` in a thread), `upsert` (`published-blogs`; redirect stub for a renamed slug; dated correction note), `dispatch` (record `correlation` remote id first, then dispatch; find the run id and record it), `wait_build` (poll until concluded; failure -> `JobFailed("build_failed")`), `verify` (egress GET `<site>/blog/<slug>` until the page carries the new version: `has_published_marker(page, <upserted updatedAt>)`, `VERIFY_TIMEOUT_SECONDS`; a 200 with the old page is not enough), `finalize` (published, `publish.*` fields, `publish.minor` cleared, `entity.changed`, push "Published: <title>"). Any failure: article -> publish_failed + `emit_alert("publish_failed", id)` and the run's reservation released unless the run already wrote the page; a System retry of a failed first publish reserves again before it moves the article back (a hold leaves it publish_failed with the hold code in both `lastError` fields) |
 | `publish.unpublish` (`ArticleJobInput`) | `upsert` (tombstone `status: unpublished`, slug reserved; `publish.lastOperation = unpublish`), `dispatch`, `wait_build`, `verify` (the page no longer renders: 404 or gone), `finalize` (unpublished). Failure -> publish_failed; the owner retries it (publish_failed -> unpublishing) |
 | `publish.staging` (`ArticleJobInput`) | `render`, `upsert` (`published-blogs-staging`; the same `slug_taken` check), `dispatch` (`BW_PUBLISH_PREVIEW_WORKFLOW`) |
+| `publish.rerender` (`RerenderInput`: `articleId`, `version`, `contentSha256`, `lastPublishedAt`, `dryRun`) | A live article rendered again in place for the content it was published with (`publish.rerender`); the article never changes status. `render` (the article still published, live and in sync at the job's `contentSha256` and `version` and not published again since (`publish.lastPublishedAt` as the route read it: a correction cycle that changed no content still moves it), else `JobFailed("superseded")`; the `render_digest` of the live page it replaces pinned in its output as `base`; the assets as `publish.article` renders them; the document built and validated once), `upsert` (the live document replaced by `update_published` with a merge that refuses unless the stored page is `status: published` with the freshly composed `mdxContent` and correction notes and still carries the pinned render, re-checked against the article right before; a refusal is `superseded` when the article moved on, else `page_mismatch` (the article is still published in sync, yet its page is not what publishing it wrote: an alert, so a rollout never skips a page silently); a page that already carries this render (every field below, `heroImage.alt` aside) is left as it is (a step resumed after a crash writes nothing twice); else only `htmlContent`, `heroImage` (keeping the live `alt` while the hero `url` is the same; a new hero image brings its own), `ogImage`, `assets`, `toc`, `wordCount`, `readingTimeMinutes`, `citations` and `schemaVersion` are replaced, `publishedAt`, `contentModifiedAt`, `corrections`, `seo`, `title`, `excerpt`, `tags` and `series` stay and `updatedAt` moves to the write instant, read inside the compare-and-swap and always after the page's last `updatedAt` (a second after it when that write was in the same second), so the version marker names this write alone. **Text guard**: the old and new `htmlContent` must read the same (tags dropped, image `alt`/`title` and `<figcaption>` text left out, entities decoded, the words joined by single spaces), checked in a worker thread before the compare-and-swap, which then accepts only the pinned page, else `JobFailed("rerender_text_changed")`, nothing written and the first differing passages in the step output (`textChanged{passages, diff[]}`). `changed` (step output and job result) says whether the live page showed another render when the job began; when it did not, `refresh`, `verify`, IndexNow and the push are skipped (`{skipped: unchanged}`). `publish.assets` follows by CAS while the article is still published at that content; `lastPublished*`, `publishedAt`, `contentModifiedAt`, `corrections` and `version` never change), `refresh` (revalidate the portfolio in this replica, else dispatch the build and wait for it), `verify` (the page carries the written `updatedAt`, or a later one whose stored document still carries this render; a page gone or replaced: `superseded`, or `page_mismatch` while the article is still in sync; then IndexNow for the article URL only), `finalize` (`entity.changed`, push "Re-rendered: <title>"). A **dry run** writes the merged document to `published-blogs-staging` instead (nothing live, nothing on the article), `refresh` dispatches `BW_PUBLISH_PREVIEW_WORKFLOW` when configured, `verify` checks nothing and the result names the staged document and its asset blobs (`{dryRun, container, documentId, blobs[], preview}`). Failures: `emit_alert("publish_failed", id)` and a push (a dry run: no alert, push "Re-render preview failed: <title>"); `superseded` is only logged; the article stays published |
 
 **The ledger of first publishes** (`settings/first-publishes`, kind `first_publishes`:
 `domain.publishing.FirstPublishLedger`; logic in `publish.rate`). The limit of new articles per 7
@@ -1978,7 +1980,7 @@ All routes are owner-only; every non-GET passes CSRF. Details and codes are in t
 | POST | `/api/articles/{id}/pipeline`, `/api/articles/{id}/pipeline/cancel`, `/api/articles/{id}/revise`, `/api/articles/{id}/selection` | pipeline |
 | GET | `/api/interviews`, `/api/interviews/{id}` | pipeline |
 | POST | `/api/interviews/{id}/answers`, `/api/interviews/{id}/skip` | pipeline |
-| POST | `/api/articles/{id}/approve`, `/api/articles/{id}/publish-now`, `/api/articles/{id}/unpublish`, `/api/articles/{id}/staging-preview` | publish |
+| POST | `/api/articles/{id}/approve`, `/api/articles/{id}/publish-now`, `/api/articles/{id}/unpublish`, `/api/articles/{id}/staging-preview`, `/api/articles/{id}/rerender` | publish |
 | GET | `/api/articles/{id}/publish-status` | publish |
 | PATCH | `/api/articles/{id}/published-meta` | publish |
 | GET, POST | `/api/posts` | linkedin posts |
@@ -2045,6 +2047,7 @@ recorded before awaiting. Steps are listed in the work orders.
 | `publish.article` | publish | `PublishInput` (`publishAt` required; `auto`, `minor`, `overrideRateLimit`) | `publish_job_id(articleId, version)`, re-runs `-r<n>` | none | `correlation`, `run` (GitHub) | publish routes, pipeline (auto path) |
 | `publish.unpublish` | publish | `ArticleJobInput` | random | none | `correlation`, `run` | owner |
 | `publish.staging` | publish | `ArticleJobInput` | random | none | `correlation` | owner |
+| `publish.rerender` | publish | `RerenderInput` (`version`, `contentSha256`, `lastPublishedAt`, `dryRun`) | `rerender_job_id(articleId, sha)`, re-runs `-r<n>` (one active at a time) | none | `correlation`, `run` (GitHub build or preview) | owner |
 | `posts.derive` | linkedin posts | `ArticleJobInput` | `derive_job_id(articleId, version)`; post ids deterministic per variant | none | none | owner |
 | `posts.generate` | linkedin posts | `PostJobInput` | random | none | none | owner, planner (plan approval) |
 | `posts.check` | linkedin posts | `PostJobInput` | random | none | none | owner, posts |
@@ -2256,11 +2259,80 @@ DRAFT/REVISE calls sequential inside a job. Background calls run inside `defer_o
 
 ## 14. Revision log
 
+**2026-12-01, revision 7** (illustration renditions, the AI disclosure, kept originals and
+captions).
+
+- Contract (changelog 2026-12-01): optional `width`, `height`, `variantOf` and `crop` on
+  `assets[]` items (`dependentRequired`: a rendition gives its size; a crop names what it is cut
+  from). `PublishedAsset` carries them (`variant_of`, `crop`: `AssetCrop`; left out when unset)
+  and `validate_published_doc` checks them: `variantOf` names another listed asset that is no
+  rendition itself (`variant-not-in-assets`, `variant-of-variant`), a width variant is narrower
+  at its aspect ratio within a pixel (`variant-size`), a crop names `heroImage.url`
+  (`crop-not-of-hero`).
+- Publish (`publish.renditions`, called by `publish.assets.prepare_assets`): an AI illustration
+  (the hero, or a body image that is one of `article.illustrations`) is no longer copied. Its
+  stored master is checked against its hash (`media_integrity`), decoded once and encoded as
+  WebP quality 78, method 6: the full-size master (`hero-<h>.webp`, `img-<h>.webp`: `heroImage`
+  and the `<img src>`, with its size), narrower copies (hero 640, 960 and 1200 px wide, body
+  images 480 and 768; Lanczos, never upscaled; `-w<width>`, `variantOf` the master) and the
+  hero's centre crops (`-16x9` 1536x864, `-4x3` 1365x1024, `-1x1` 1024x1024, only scaled down;
+  `crop`, `variantOf` the hero). Each file is named by the hash of its own bytes and the same
+  master always gives the same bytes, so a republish writes nothing new. A hero or a body image
+  that names the private original is published from the master the same way. The owner's
+  uploads (in the body or as the hero) are copied as before, and the OG card is unchanged.
+- AI disclosure: every rendition carries one XMP packet,
+  `Iptc4xmpExt:DigitalSourceType` = `http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia`,
+  and nothing else (no prompt, id, model or time).
+- Illustrations: the provider's PNG is stored unchanged beside the WebP as private media, never
+  published (`StoredBlob.original`, then `Illustration.original`; discarded with its image;
+  storing it is best effort, and a candidate whose original is missing or could not be stored is
+  kept without one), so renditions can be derived again
+  without loss and the provenance signed again. `plan.v2` (`plan.v1` stays shipped, hashes
+  pinned in `tests/illustrations/goldens/prompts.json`): alt text says what the image conveys
+  about the article's idea, then what it shows (at most 200 characters; an "Image of" opening is
+  dropped in code), and a caption of at most 120 characters (`Illustration.caption`), both
+  screened against the blocklist with the plan. Inserting an illustration writes its caption as
+  the image's title (`![alt](src "caption")`; the portfolio shows a titled image's title as its
+  caption); a hero's caption is only stored.
+
+**2026-12-01, revision 8** (re-rendering live articles in place; the hero alt text).
+
+- `POST /api/articles/{id}/rerender` (`publish.rerender`, W-B2) ships a fresh render of a live
+  article without the correction path (no correction note, `correction` calibration record,
+  hold checks, new version or moved `lastPublishedAt`): only for a published article whose
+  content is the one last published (`not_in_sync` otherwise), one at a time per content
+  (`rerender-<articleId>-<sha16>`, `rerender_in_progress`). The job merges the new render into
+  the live document by compare-and-swap and refuses to change what readers read (the text
+  guard, `rerender_text_changed`); a correction or an unpublish that lands meanwhile wins
+  (`superseded`): the route pins `publish.lastPublishedAt` (a republish that changed no content
+  still moves it) and the `render` step the render of the page it replaces, which the merge
+  alone may write over. A live page that no longer matches an article still published in sync
+  fails `page_mismatch` with an alert, so a rollout never skips an article silently. "Already
+  carries this render" compares every rendered field (`heroImage.alt` aside); when the page
+  did, the site refresh, IndexNow and the push are skipped. `updatedAt` is read at the write and
+  always follows the page's last one. A failed dry run sends no alert, only a push.
+  `domain.jobtypes`: `PUBLISH_RERENDER`, `RerenderInput` (with `lastPublishedAt`),
+  `rerender_job_id`.
+- Dry run (`{"dryRun": true}`): the same job writes the merged document to
+  `published-blogs-staging` instead of the live one. To look at it: `GET /api/jobs/{jobId}`
+  gives `result.documentId` (the staged document's id, the slug) and `result.blobs` (the Blob
+  names, container `published`, of the hero, the Open Graph card, the diagrams and the images it
+  shows); with `BW_PUBLISH_PREVIEW_WORKFLOW` set the preview build is dispatched (`result.preview
+  = dispatched`, its artifact is the page); otherwise (the portfolio in this replica) open the
+  blobs in the storage account, or run the portfolio with `COSMOS_CONTAINER =
+  published-blogs-staging` to see the whole page. Then run it for real (`-r<n>`).
+- `PATCH /api/articles/{id}/published-meta` takes `heroAlt`: the alt text of the owner's hero
+  image (an illustration or an upload; 409 `no_hero_image` for the typographic card), screened
+  like the search fields (field `heroAlt`), written to the hero media and the illustration it came
+  from (not content: the content hash and the approval stay valid) and to the live
+  `heroImage.alt` in place. A later re-render keeps the live alt text while the hero shows the
+  same image (a new hero image, the owner's instead of the card say, brings its own).
+
 **2026-11-30, revision 6** (search metadata and honest modified dates).
 
 - `ArticleMeta.seoTitle` (at most 70 characters) and `seoDescription` (at most 170): plain text,
-  written by the outline (`outline.v2`: at most 60 and 120-155) where the owner set none and
-  published as `seo.metaTitle`/`metaDescription`. Not content: `ArticleMeta.content_dump` leaves
+  written by the outline (`outline.v3`, and `outline.v2` before it: at most 60 and 120-155)
+  where the owner set none and published as `seo.metaTitle`/`metaDescription`. Not content: `ArticleMeta.content_dump` leaves
   them out of the content hash, so editing them makes no report, attestation or approval stale
   (an owner or pipeline edit is still a new version). An autosave that does not send them keeps
   them. Gate 5 and the live lint warn when they are missing or outside 60 / 120-160; gate 3 (the

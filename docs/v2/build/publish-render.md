@@ -49,10 +49,19 @@ result.mermaid_sources # source of every Mermaid fence, in order
 - **Mermaid.** Without a hook a fence renders as
   `<figure class="mermaid" data-diagram="<sha256>"><pre class="mermaid-source"><code>…` (escaped
   source; the spike's placeholder). With `diagram_url=callable` it renders
-  `<figure class="mermaid" data-diagram="<sha256>"><img src="<url>" alt="…">`; the alt text is the
-  diagram's Mermaid `accTitle:` or "Diagram". The URL must pass the profile's `src` rule (https or
-  site-relative), else `DiagramUrlError`. `image_sizes` (`{src: (w, h)}`) adds `width`/`height` to
-  images and diagrams.
+  `<figure class="mermaid" data-diagram="<sha256>"><img src="<url>" alt="…" title="…">`
+  (`publish.diagram_text`, shared with the article preview): the alt text is the diagram's
+  Mermaid `accTitle:`, else derived from the source without a model (`Flowchart: Agent → Gateway
+  → Tool (allowed); Gateway → Audit log (denied)`: the type, then the nodes along the edges in
+  source order, each edge's label in brackets after the node it leads to, an edge into a
+  subgraph naming its title; quoted and Markdown labels may run over lines; at most 300
+  characters, cut after a whole step only when longer); the `title` is its `accDescr` (one line
+  or a `{ }` block, at most 500 characters), which the portfolio shows as the figure's caption,
+  and is left out without one. Both read Mermaid's entities as Mermaid draws them (`#amp;` is
+  `&`, `#lt;` a `<` that is escaped into the attribute). The publish job's last blocklist screen reads these `alt`/`title`
+  attributes too. The URL must pass the profile's `src` rule (https or site-relative), else
+  `DiagramUrlError`. `image_sizes` (`{src: (w, h)}`) adds `width`/`height` to images and
+  diagrams.
 - **Linked images** (`[![alt](src)](href)`) are outside the dialect: the image loses the link and
   surrounding link text keeps it (the editor's reading); the linter reports `linked-image`.
 - `citations[].url` is the first link of the definition that the profile's `href` rule allows

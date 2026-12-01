@@ -53,7 +53,7 @@ def _codes(errors: list[ContractError]) -> set[tuple[str, str]]:
 # --- Good documents -------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["published", "minimal", "redirect", "unpublished"])
+@pytest.mark.parametrize("name", ["published", "minimal", "illustrated", "redirect", "unpublished"])
 def test_good_samples_pass(
     name: str, samples: dict[str, DocFactory], contract: PublishedContract, now: datetime
 ) -> None:
@@ -458,6 +458,89 @@ CASES: Final = [
         },
         ("duplicate-asset-path", "/assets/3/path"),
     ),
+    # illustration renditions (assets 2-8 of the illustrated sample: the hero's master, its
+    # narrower copies, its crops)
+    case(
+        "rendition without its height",
+        {("assets", 3, "height"): DELETE},
+        ("schema-dependent-required", "/assets/3"),
+        base="illustrated",
+    ),
+    case(
+        "crop without variantOf",
+        {("assets", 6, "variantOf"): DELETE},
+        ("schema-dependent-required", "/assets/6"),
+        base="illustrated",
+    ),
+    case(
+        "unknown crop",
+        {("assets", 6, "crop"): "21x9"},
+        ("schema-enum", "/assets/6/crop"),
+        base="illustrated",
+    ),
+    case(
+        "asset with a size of zero",
+        {("assets", 2, "width"): 0},
+        ("schema-minimum", "/assets/2/width"),
+        base="illustrated",
+    ),
+    case(
+        "asset with an unknown field",
+        {("assets", 2, "quality"): 78},
+        ("schema-additional-properties", "/assets/2"),
+        base="illustrated",
+    ),
+    case(
+        "variantOf that is no asset path",
+        {("assets", 3, "variantOf"): "https://cdn.example/hero.webp"},
+        ("schema-pattern", "/assets/3/variantOf"),
+        base="illustrated",
+    ),
+    case(
+        "variantOf naming an asset not listed",
+        {("assets", 3, "variantOf"): f"{MEDIA}/hero-0000000000000000.webp"},
+        ("variant-not-in-assets", "/assets/3/variantOf"),
+        base="illustrated",
+    ),
+    case(
+        "variantOf naming itself",
+        {("assets", 3, "variantOf"): f"{MEDIA}/hero-0b2c3d4e5f607182-w640.webp"},
+        ("variant-not-in-assets", "/assets/3/variantOf"),
+        base="illustrated",
+    ),
+    case(
+        "variantOf naming another rendition",
+        {("assets", 4, "variantOf"): f"{MEDIA}/hero-0b2c3d4e5f607182-w640.webp"},
+        ("variant-of-variant", "/assets/4/variantOf"),
+        ("variant-size", "/assets/4"),
+        base="illustrated",
+    ),
+    case(
+        "crop of an asset that is not the hero",
+        {("assets", 6, "variantOf"): f"{MEDIA}/og-7d1e0b.png"},
+        ("crop-not-of-hero", "/assets/6/variantOf"),
+        base="illustrated",
+    ),
+    case(
+        "crops of a hero that is not listed",
+        {("heroImage", "url"): "https://images.example/hero.png"},
+        ("crop-not-of-hero", "/assets/6/variantOf"),
+        ("crop-not-of-hero", "/assets/7/variantOf"),
+        ("crop-not-of-hero", "/assets/8/variantOf"),
+        base="illustrated",
+    ),
+    case(
+        "variant wider than what it is a rendition of",
+        {("assets", 5, "width"): 1600, ("assets", 5, "height"): 1067},
+        ("variant-size", "/assets/5"),
+        base="illustrated",
+    ),
+    case(
+        "variant at another aspect ratio",
+        {("assets", 3, "height"): 480},
+        ("variant-size", "/assets/3"),
+        base="illustrated",
+    ),
     # series and numbers
     case(
         "series total before part",
@@ -728,6 +811,10 @@ def test_every_invariant_code_has_a_bad_sample() -> None:
         "corrections-out-of-order",
         "duplicate-asset-path",
         "asset-location",
+        "variant-not-in-assets",
+        "variant-of-variant",
+        "variant-size",
+        "crop-not-of-hero",
         "image-not-in-assets",
         "html-outside-profile",
         "duplicate-html-id",

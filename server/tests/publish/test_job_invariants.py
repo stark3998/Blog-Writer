@@ -21,6 +21,7 @@ from blogwriter.domain.articles import Article
 from blogwriter.domain.docstore import read_doc
 from blogwriter.domain.jobtypes import (
     PUBLISH_ARTICLE,
+    PUBLISH_RERENDER,
     PUBLISH_STAGING,
     PUBLISH_UNPUBLISH,
     SCHEDULED_JOB_TYPES,
@@ -33,7 +34,13 @@ from blogwriter.jobs.testing import DelegatingStore
 from blogwriter.publish import published as published_module
 from blogwriter.publish.contract import ContractError, validate_published_doc
 from blogwriter.publish.document import contract_time
-from blogwriter.publish.jobs import PUBLISH_STEPS, STAGING_STEPS, UNPUBLISH_STEPS, register_jobs
+from blogwriter.publish.jobs import (
+    PUBLISH_STEPS,
+    RERENDER_STEPS,
+    STAGING_STEPS,
+    UNPUBLISH_STEPS,
+    register_jobs,
+)
 from blogwriter.publish.published import ContractViolation, update_published
 from blogwriter.publish.testing import (
     TEST_TOKEN,
@@ -242,13 +249,16 @@ def test_the_job_types_and_steps_are_the_contracts_and_never_scheduled() -> None
         (PUBLISH_ARTICLE, PUBLISH_STEPS),
         (PUBLISH_UNPUBLISH, UNPUBLISH_STEPS),
         (PUBLISH_STAGING, STAGING_STEPS),
+        (PUBLISH_RERENDER, RERENDER_STEPS),
     ):
         registered = registry.get(job_type)
         assert registered is not None
         assert registered.step_names == steps
         assert generates_content(job_type)
         assert job_type not in SCHEDULED_JOB_TYPES
-    assert registry.names() == tuple(sorted((PUBLISH_ARTICLE, PUBLISH_STAGING, PUBLISH_UNPUBLISH)))
+    assert registry.names() == tuple(
+        sorted((PUBLISH_ARTICLE, PUBLISH_RERENDER, PUBLISH_STAGING, PUBLISH_UNPUBLISH))
+    )
 
 
 class LostResponseStore(DelegatingStore):

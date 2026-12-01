@@ -2359,6 +2359,23 @@ export interface paths {
         patch: operations["patch_published_meta_api_articles__article_id__published_meta_patch"];
         trace?: never;
     };
+    "/api/articles/{article_id}/rerender": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Rerender */
+        post: operations["rerender_api_articles__article_id__rerender_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/posts": {
         parameters: {
             query?: never;
@@ -3802,6 +3819,8 @@ export interface components {
             /** Note */
             note?: string | null;
         } & Record<string, unknown>;
+        /** @enum {string} */
+        AssetCrop: "16x9" | "4x3" | "1x1";
         /**
          * Attribution
          * @description Inline attribution for a research-derived claim: publisher and title, never a URL.
@@ -5448,17 +5467,21 @@ export interface components {
          *     the hero: a candidate is not content. The owner edits ``alt_text``, discards it, makes it
          *     the hero (a ``hero_image`` media the publish job uses for ``heroImage``) or inserts it into
          *     the body as a normal Markdown image (versioned, so the approval covers it). ``media`` is the
-         *     re-encoded WebP (pixels only, metadata stripped) in Blob ``media`` under its content hash.
-         *     ``served_by`` lists the plan, generation and vision check calls; ``cost_usd`` is what
-         *     generating and checking this image cost (discarded attempts included).
+         *     re-encoded WebP (pixels only, metadata stripped) in Blob ``media`` under its content hash:
+         *     the master every published rendition is derived from. ``served_by`` lists the plan,
+         *     generation and vision check calls; ``cost_usd`` is what generating and checking this image
+         *     cost (discarded attempts included).
          */
         Illustration: {
             /** Id */
             id: string;
             role: components["schemas"]["IllustrationRole"];
             media: components["schemas"]["MediaRef"];
+            original?: components["schemas"]["MediaRef"] | null;
             /** Alttext */
             altText: string;
+            /** Caption */
+            caption?: string | null;
             /** Promptsummary */
             promptSummary: string;
             /** Section */
@@ -7060,6 +7083,11 @@ export interface components {
         /**
          * PublishedAsset
          * @description published-blogs ``assets[]``: a file the portfolio copies from Blob ``published``.
+         *
+         *     An AI illustration is published as renditions (``blogwriter.publish.renditions``): its
+         *     master with its size, narrower copies of it (``variant_of`` the master's path, ``srcset``
+         *     candidates) and, for the hero, aspect-ratio crops (``crop``, ``variant_of`` the hero's
+         *     path). Other assets carry none of these fields (left out when ``None``).
          */
         PublishedAsset: {
             /** Path */
@@ -7067,16 +7095,25 @@ export interface components {
             /** Blob */
             blob: string;
             sha256: components["schemas"]["Sha256Hex"];
+            /** Width */
+            width?: number | null;
+            /** Height */
+            height?: number | null;
+            /** Variantof */
+            variantOf?: string | null;
+            crop?: components["schemas"]["AssetCrop"] | null;
         } & Record<string, unknown>;
         /**
          * PublishedMetaIn
          * @description ``PATCH /api/articles/{id}/published-meta`` (If-Match): refresh a live article's search
-         *     metadata and content-modified date in place.
+         *     metadata, content-modified date and hero alt text in place.
          *
          *     Only the fields sent change. ``seoTitle`` or ``seoDescription`` set to ``null`` clears it
          *     (readers fall back to the title and the excerpt). ``contentModifiedAt`` (ISO-8601 with an
          *     offset) lies between the first publication and now, at second precision; it cannot be
-         *     ``null`` (send the publication time to say the content never changed).
+         *     ``null`` (send the publication time to say the content never changed). ``heroAlt`` is the
+         *     alt text of the owner's hero image (an illustration or an upload; the typographic card's is
+         *     the title): one line of plain text, at most 300 characters, never ``null``.
          */
         PublishedMetaIn: {
             /** Seotitle */
@@ -7085,6 +7122,8 @@ export interface components {
             seoDescription?: string | null;
             /** Contentmodifiedat */
             contentModifiedAt?: string | null;
+            /** Heroalt */
+            heroAlt?: string | null;
         };
         /**
          * PublishedMetaOut
@@ -7347,6 +7386,22 @@ export interface components {
              */
             requiresNoveltyCheck: boolean;
         } & Record<string, unknown>;
+        /**
+         * RerenderIn
+         * @description ``POST /api/articles/{id}/rerender`` (optional body, If-Match): render a live article
+         *     again in place, for the content it was last published with (no new version, no correction
+         *     note).
+         *
+         *     ``dryRun`` writes the re-rendered document to ``published-blogs-staging`` instead of the
+         *     live one, so the hero, the Open Graph card and the diagrams can be looked at first.
+         */
+        RerenderIn: {
+            /**
+             * Dryrun
+             * @default false
+             */
+            dryRun: boolean;
+        };
         /**
          * ResearchRun
          * @description One standard research run (deep mode is deferred).
@@ -13225,6 +13280,39 @@ export interface operations {
                 headers: Record<string, unknown>;
                 content: {
                     "application/json": components["schemas"]["PublishedMetaOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: Record<string, unknown>;
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rerender_api_articles__article_id__rerender_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-Match"?: string | null;
+            };
+            path: {
+                article_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RerenderIn"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: Record<string, unknown>;
+                content: {
+                    "application/json": components["schemas"]["JobAccepted"];
                 };
             };
             /** @description Validation Error */

@@ -71,14 +71,25 @@ def test_alt_text_stays_plain_text_in_the_dialect() -> None:
         clean_alt_text(" \n\x00 ")
 
 
+def test_a_caption_goes_into_the_title_slot_as_the_dialect_writes_it() -> None:
+    block = image_markdown("Keys", SRC, ' One "key"\nper call, \\ not &amp; more ')
+    assert block == f'![Keys]({SRC} "One \\"key\\" per call, \\\\ not \\&amp; more")'
+    normalized = prepare_body(f"Intro.\n\n{block}\n")
+    assert normalized.findings == ()
+    assert f"{block}\n" in normalized.text  # already canonical: normalizing changes nothing
+    assert image_markdown("Keys", SRC, " \n ") == image_markdown("Keys", SRC) == f"![Keys]({SRC})"
+
+
 def test_the_alt_text_of_an_image_in_the_body_is_replaced_in_place() -> None:
     body = (
         f"Intro.\n\n![Old [alt]]({SRC})\n\nText.\n\n"
-        f'![Old again]({SRC} "A title")\n\n![Other](/api/media/uploads/2026-11/x.png)\n'
+        f'![Old again]({SRC} "A title")\n\n![Other](/api/media/uploads/2026-11/x.png)\n\n'
+        f'![Old caption]({SRC} "A \\"quoted\\" \\\\ title")\n'
     )
     replaced = _replace_alt(body, NAME, "New alt")
     assert f"![New alt]({SRC})" in replaced
     assert f'![New alt]({SRC} "A title")' in replaced
+    assert f'![New alt]({SRC} "A \\"quoted\\" \\\\ title")' in replaced
     assert "![Other](/api/media/uploads/2026-11/x.png)" in replaced
     assert "Old" not in replaced
 

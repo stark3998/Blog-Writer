@@ -151,6 +151,40 @@ def minimal_doc() -> DocFactory:
 
 
 @pytest.fixture
+def illustrated_doc(published_doc: DocFactory) -> DocFactory:
+    """The published sample with an AI illustration as its hero, published as renditions:
+    ``assets`` is the OG PNG, the diagram, then the hero's master (``heroImage``), its three
+    narrower copies and its three crops, each with its size."""
+    doc = published_doc()
+    slug: str = doc["slug"]
+    media = f"/blog-media/{slug}"
+    master = f"{media}/hero-5f1d2c3b4a596877.webp"
+
+    def asset(file: str, width: int, height: int, **extra: str) -> Doc:
+        return {
+            "path": f"{media}/{file}",
+            "blob": f"{slug}/{file}",
+            "sha256": _sha256(file),
+            "width": width,
+            "height": height,
+            **extra,
+        }
+
+    doc["assets"] = [
+        *doc["assets"][1:],
+        asset("hero-5f1d2c3b4a596877.webp", 1536, 1024),
+        asset("hero-0b2c3d4e5f607182-w640.webp", 640, 427, variantOf=master),
+        asset("hero-1c2d3e4f50617283-w960.webp", 960, 640, variantOf=master),
+        asset("hero-2d3e4f5061728394-w1200.webp", 1200, 800, variantOf=master),
+        asset("hero-3e4f5061728394a5-16x9.webp", 1536, 864, variantOf=master, crop="16x9"),
+        asset("hero-4f5061728394a5b6-4x3.webp", 1365, 1024, variantOf=master, crop="4x3"),
+        asset("hero-5061728394a5b6c7-1x1.webp", 1024, 1024, variantOf=master, crop="1x1"),
+    ]
+    doc["heroImage"] = {"url": master, "alt": "Glass keys in a row", "width": 1536, "height": 1024}
+    return lambda: copy.deepcopy(doc)
+
+
+@pytest.fixture
 def redirect_doc() -> DocFactory:
     doc: Doc = {
         "id": "least-privilege-tool-calls",
@@ -179,12 +213,14 @@ def unpublished_doc() -> DocFactory:
 def samples(
     published_doc: DocFactory,
     minimal_doc: DocFactory,
+    illustrated_doc: DocFactory,
     redirect_doc: DocFactory,
     unpublished_doc: DocFactory,
 ) -> dict[str, DocFactory]:
     return {
         "published": published_doc,
         "minimal": minimal_doc,
+        "illustrated": illustrated_doc,
         "redirect": redirect_doc,
         "unpublished": unpublished_doc,
     }

@@ -138,7 +138,21 @@
         "properties": {
           "path": { "$ref": "#/$defs/assetPath" },
           "blob": { "$ref": "#/$defs/blobName" },
-          "sha256": { "$ref": "#/$defs/sha256" }
+          "sha256": { "$ref": "#/$defs/sha256" },
+          "width": { "$ref": "#/$defs/dimension" },
+          "height": { "$ref": "#/$defs/dimension" },
+          "variantOf": {
+            "$ref": "#/$defs/assetPath",
+            "description": "This file is a narrower rendition of that asset of the same post, at the same aspect ratio: a srcset candidate."
+          },
+          "crop": {
+            "enum": ["16x9", "4x3", "1x1"],
+            "description": "This file is an aspect-ratio crop of its variantOf asset, which is the post's heroImage: never a srcset candidate."
+          }
+        },
+        "dependentRequired": {
+          "variantOf": ["width", "height"],
+          "crop": ["variantOf", "width", "height"]
         },
         "additionalProperties": false
       },

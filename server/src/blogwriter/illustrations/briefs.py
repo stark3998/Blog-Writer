@@ -10,7 +10,9 @@ call) and is screened against the blocklist before it is sent (:meth:`Subject.te
 Every image prompt is the plan's description plus fixed rules added in code (the art brief, the
 palette, the format, and no text, logos, faces or unsafe content), so a plan that forgets a rule
 cannot drop it. The one automatic retry uses a simpler, more abstract prompt
-(:attr:`~blogwriter.illustrations.models.PlannedImage.retry_prompt`).
+(:attr:`~blogwriter.illustrations.models.PlannedImage.retry_prompt`). The plan's words for
+readers are kept to their rules the same way: alt text and caption are cut to one plain line of
+:data:`MAX_ALT` and :data:`MAX_CAPTION` characters, and alt text never opens with "Image of".
 """
 
 from __future__ import annotations
@@ -22,7 +24,12 @@ from typing import Final, Literal
 from blogwriter.ai.types import ImagePart, Message, Request, Sensitivity, TextPart
 from blogwriter.articles import markdown_headings
 from blogwriter.db import Store
-from blogwriter.domain.articles import MAX_ILLUSTRATION_ALT, Article, IllustrationRole
+from blogwriter.domain.articles import (
+    MAX_ILLUSTRATION_ALT,
+    MAX_ILLUSTRATION_CAPTION,
+    Article,
+    IllustrationRole,
+)
 from blogwriter.domain.settings import BrandColors, BrandKit, Pillar, PillarSettings
 from blogwriter.illustrations.models import PlannedImage, PlanOut, VerdictOut
 from blogwriter.illustrations.prompting import CHECK, PLAN, fenced, load_prompt
@@ -32,6 +39,8 @@ __all__ = [
     "HERO_SIZE",
     "IMAGE_RULES",
     "INLINE_SIZE",
+    "MAX_ALT",
+    "MAX_CAPTION",
     "MAX_HEADINGS",
     "PlanInvalid",
     "Subject",
@@ -43,6 +52,7 @@ __all__ = [
     "plain_heading",
     "plan_request",
     "retry_prompt",
+    "shape_alt",
     "shape_plan",
 ]
 
@@ -52,6 +62,7 @@ MAX_HEADINGS: Final = 16
 MAX_DESCRIPTION: Final = 900
 MAX_CONCEPT: Final = 200
 MAX_ALT: Final = 200
+MAX_CAPTION: Final = 120
 IMAGE_RULES: Final = (
     "Strict rules: no text of any kind (no words, letters, numbers, labels, captions, signs, "
     "screens or documents with writing, watermarks or signatures); no logos, brand marks, "
@@ -64,6 +75,11 @@ _CONTROL_RE: Final = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ufeff]")
 _LINK_RE: Final = re.compile(r"!?\[((?:\\.|[^\]\\])*)\]\([^)]*\)")
 _MARKUP_RE: Final = re.compile(r"[`*_~]")
 _INLINE_RE: Final = re.compile(r"\\(.)|[`*_~]")
+_ALT_OPENING_RE: Final = re.compile(
+    r"(?:an?\s+|the\s+)?(?:image|illustration|picture|photo(?:graph)?|drawing)\s+(?:of|showing)\s+",
+    re.IGNORECASE,
+)
+"""How alt text must not open ("Image of", "An illustration showing"...)."""
 _FALLBACK_PILLAR: Final = Pillar(id="article", name="the article's idea")
 
 
@@ -71,9 +87,14 @@ class PlanInvalid(ValueError):
     """The plan holds no usable hero illustration."""
 
 
+def _one_line(text: str) -> str:
+    """``text`` on one line: control characters and line breaks become spaces, runs collapse."""
+    return " ".join(_CONTROL_RE.sub(" ", text).split())
+
+
 def clip(text: str, limit: int) -> str:
     """One plain line of at most ``limit`` characters (cut at a word when one is near)."""
-    flat = " ".join(_CONTROL_RE.sub(" ", text).split())
+    flat = _one_line(text)
     if len(flat) <= limit:
         return flat
     cut = flat[: limit - 1]
@@ -237,9 +258,21 @@ def _section(raw: str, subject: Subject, used: set[str]) -> str | None:
     return None
 
 
+def shape_alt(text: str, limit: int) -> str:
+    """Alt text as one plain line of at most ``limit`` characters that starts with what the
+    image conveys: an opening like "Image of" or "An illustration showing" is dropped."""
+    flat = _one_line(text)
+    opening = _ALT_OPENING_RE.match(flat)
+    if opening is not None and opening.end() < len(flat):
+        rest = flat[opening.end() :]
+        flat = rest[:1].upper() + rest[1:]
+    return clip(flat, limit)
+
+
 def shape_plan(plan: PlanOut, subject: Subject, count: int) -> list[PlannedImage]:
     """The plan as at most ``count`` images, hero first: lengths trimmed, inline sections
-    matched to real headings (``None`` otherwise), the fixed rules added to every prompt.
+    matched to real headings (``None`` otherwise), the fixed rules added to every prompt, alt
+    text that never opens with "Image of" and a caption (``None`` when the plan wrote none).
     Raises :class:`PlanInvalid` without a usable hero."""
     items = list(plan.illustrations)
     if not items:
@@ -256,7 +289,8 @@ def shape_plan(plan: PlanOut, subject: Subject, count: int) -> list[PlannedImage
             if role == "hero":
                 raise PlanInvalid("the hero has no concept")
             continue
-        alt = clip(item.alt_text or concept, min(MAX_ALT, MAX_ILLUSTRATION_ALT))
+        alt = shape_alt(item.alt_text or concept, min(MAX_ALT, MAX_ILLUSTRATION_ALT))
+        caption = clip(item.caption, min(MAX_CAPTION, MAX_ILLUSTRATION_CAPTION))
         size: Literal["1536x1024", "1024x1024"] = HERO_SIZE if role == "hero" else INLINE_SIZE
         planned.append(
             PlannedImage(
@@ -266,7 +300,8 @@ def shape_plan(plan: PlanOut, subject: Subject, count: int) -> list[PlannedImage
                 concept=concept,
                 prompt=image_prompt(description, subject, role),
                 retry_prompt=retry_prompt(description, concept, subject, role),
-                alt_text=alt,
+                alt_text=alt or concept,
+                caption=caption or None,
                 section=_section(item.section, subject, used) if role == "inline" else None,
             )
         )

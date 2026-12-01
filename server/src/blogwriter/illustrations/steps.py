@@ -19,8 +19,12 @@ re-encoded with Pillow (:func:`reencode_illustration`: only the pixels survive, 
 sRGB, every metadata chunk dropped, written as a WebP of a few hundred KB instead of the
 provider's PNG of a few MB) and stored in Blob ``media`` under its content hash
 (``storage.store_media``) the moment it arrives, then checkpointed (``phase: stored``). The
-vision check reads those exact stored bytes. A resumed step never generates a stored image
-again; a call that was in flight when the process died is made once more, at most
+provider's PNG is stored next to it unchanged (``StoredBlob.original``, then
+``Illustration.original``): private, never published or shown, kept so the published
+renditions can be derived again without loss and the provenance signed again; it is discarded
+with its image. Storing it is best effort: when that write fails the image is kept without one.
+The vision check reads the stored WebP's exact bytes. A resumed step never generates a stored
+image again; a call that was in flight when the process died is made once more, at most
 :data:`MAX_CALLS_PER_IMAGE` calls per image in all (then the image is dropped as
 ``interrupted``). A rate-limited call (429, or the model cooling down after one) generated
 nothing and is not counted: the step is retried later with the image's budget intact. The plan
@@ -103,7 +107,7 @@ from blogwriter.illustrations.models import (
 )
 from blogwriter.illustrations.prompting import CHECK, PLAN
 from blogwriter.jobs import JobFailed, Step, StepContext
-from blogwriter.storage import storage_settings, store_media, to_srgb
+from blogwriter.storage import StorageError, storage_settings, store_media, to_srgb
 
 __all__ = [
     "CHECKED_LABEL",
@@ -322,7 +326,11 @@ def reencode_illustration(data: bytes, *, max_pixels: int) -> tuple[bytes, int, 
 
 
 async def _store_image(run: _Run, blobs: BlobStore, image: GeneratedImage) -> StoredBlob:
-    """Re-encode (metadata stripped, WebP) and store under the content hash in Blob ``media``."""
+    """Re-encode (metadata stripped, WebP) and store under the content hash in Blob ``media``,
+    with the provider's PNG stored unchanged as its ``original`` (private). Storing the
+    original is best effort: it only serves a later re-derivation, so a failure there keeps the
+    image without one (a warning) rather than failing the step, whose retry would pay for the
+    image again."""
     limits = storage_settings()
     data, width, height = await asyncio.to_thread(
         reencode_illustration, image.data, max_pixels=limits.max_image_pixels
@@ -340,7 +348,7 @@ async def _store_image(run: _Run, blobs: BlobStore, image: GeneratedImage) -> St
         width=width,
         height=height,
     )
-    return StoredBlob(
+    stored = StoredBlob(
         name=ref.name,
         sha256=ref.sha256,
         size_bytes=ref.size_bytes,
@@ -348,18 +356,55 @@ async def _store_image(run: _Run, blobs: BlobStore, image: GeneratedImage) -> St
         height=height,
         content_type=ILLUSTRATION_CONTENT_TYPE,
     )
+    try:
+        original = await store_media(
+            blobs,
+            image.data,
+            role="image",
+            area="articles",
+            owner_id=run.article_id,
+            content_type=image.media_type,
+            now=run.now(),
+            width=width,
+            height=height,
+        )
+    except (BlobStoreUnavailable, StorageError, ValueError) as exc:
+        _logger.warning(
+            "illustration_original_not_stored",
+            extra={"article_id": run.article_id, "job_id": run.job_id, **describe_exception(exc)},
+        )
+        return stored
+    return stored.model_copy(
+        update={
+            "original": StoredBlob(
+                name=original.name,
+                sha256=original.sha256,
+                size_bytes=original.size_bytes,
+                width=width,
+                height=height,
+                content_type=image.media_type,
+            )
+        }
+    )
+
+
+def _blob_names(blob: StoredBlob) -> list[str]:
+    """The stored image's blob name, then its original's."""
+    return [blob.name] if blob.original is None else [blob.name, blob.original.name]
 
 
 def _held(state: IllustrationJobState) -> set[str]:
     """Blob names images of this run still hold (identical bytes share one name)."""
-    return {image.blob.name for image in state.images if image.blob is not None}
+    return {
+        name for image in state.images if image.blob is not None for name in _blob_names(image.blob)
+    }
 
 
 async def _delete_unused(
     run: _Run, blobs: BlobStore, name: str, *, state: IllustrationJobState
 ) -> None:
-    """Delete a discarded image unless this run, the article's body, its hero or one of its
-    candidates still uses the same (content-addressed) blob."""
+    """Delete a discarded image (or its original) unless this run, the article's body, its hero
+    or one of its candidates still uses the same (content-addressed) blob."""
     if name in _held(state):
         return
     try:
@@ -368,7 +413,10 @@ async def _delete_unused(
         article = None
     if article is not None and (
         article.references_media(name)
-        or any(item.media.name == name for item in article.illustrations)
+        or any(
+            item.media.name == name or (item.original is not None and item.original.name == name)
+            for item in article.illustrations
+        )
     ):
         return
     await blobs.delete("media", name)
@@ -446,6 +494,8 @@ async def plan_step(ctx: StepContext) -> JsonValue:
         texts[f"images[{image.index}].prompt"] = image.prompt
         texts[f"images[{image.index}].retryPrompt"] = image.retry_prompt
         texts[f"images[{image.index}].altText"] = image.alt_text
+        if image.caption is not None:
+            texts[f"images[{image.index}].caption"] = image.caption
     await _screen(run, texts)
     state = PlanState(images=planned, served_by=record, cost_usd=float(result.cost_usd))
     output = state.model_dump(mode="json", by_alias=True)
@@ -656,12 +706,14 @@ async def _check(
             "failures": len(failures),
         },
     )
-    image.discarded.append(blob.name)
+    discarded = _blob_names(blob)
+    image.discarded.extend(discarded)
     image.blob = None
     _fail_attempt(image, *failures)
     await _save(run, state)
     try:
-        await _delete_unused(run, blobs, blob.name, state=state)
+        for name in discarded:
+            await _delete_unused(run, blobs, name, state=state)
     except BlobStoreUnavailable as exc:  # the store step deletes it again
         _logger.warning(
             "illustration_discard_deferred",
@@ -700,8 +752,35 @@ async def check_step(ctx: StepContext) -> JsonValue:
 # --------------------------------------------------------------------------------------------
 
 
+async def _original(
+    run: _Run, blobs: BlobStore, blob: StoredBlob, *, stamp: str
+) -> MediaRef | None:
+    """The stored image's original as a private media reference, once its blob and hash are
+    verified. A missing original never costs the image (it only serves a later re-derivation):
+    the candidate is kept without one."""
+    original = blob.original
+    if original is None:
+        return None
+    info = await blobs.head("media", original.name)
+    if info is None or info.sha256 != original.sha256:
+        _logger.warning("illustration_original_missing", extra={"article_id": run.article_id})
+        return None
+    return MediaRef(
+        role="image",
+        container="media",
+        name=original.name,
+        sha256=original.sha256,
+        content_type=original.content_type,
+        size_bytes=original.size_bytes,
+        width=original.width,
+        height=original.height,
+        uploaded_at=stamp,
+    )
+
+
 async def store_step(ctx: StepContext) -> JsonValue:
-    """The checked images as candidates (blob and hash verified); discarded blobs deleted."""
+    """The checked images as candidates (blob and hash verified; with their verified original
+    and their caption); discarded blobs deleted."""
     run = _run(ctx)
     plan = _plan(ctx)
     state = _state(ctx.outputs.get("check"), plan)
@@ -743,7 +822,9 @@ async def store_step(ctx: StepContext) -> JsonValue:
             id=Illustration.id_for(blob.sha256),
             role=planned.role,
             media=media,
+            original=await _original(run, blobs, blob, stamp=stamp),
             alt_text=planned.alt_text,
+            caption=planned.caption,
             prompt_summary=planned.concept,
             section=planned.section,
             served_by=[plan.served_by, *image.served_by][-8:],

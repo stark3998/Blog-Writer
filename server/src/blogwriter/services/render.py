@@ -17,7 +17,8 @@ render lifecycle starts) and speaks domain terms:
   from an exception message (Mermaid's parse errors quote the source).
 - **Results.** ``RenderedDeck`` becomes :class:`~blogwriter.domain.ports.RenderedCarousel`; its
   warnings become findings (the editorial lint rules ``block``, diagram notes ``warn``; ``ref``
-  ``slide-<n>``). ``render_mermaid_svg`` returns UTF-8 bytes.
+  ``slide-<n>``). ``render_mermaid_svg`` returns UTF-8 bytes; ``render_mermaid_diagram`` the
+  same bytes with the size and the measured label size (also in the phone column).
 
 Rendering itself (isolation, concurrency 1, time limits) is the render package's business.
 """
@@ -34,7 +35,13 @@ from typing import Final
 from pydantic import TypeAdapter, ValidationError
 
 from blogwriter.domain.common import Finding
-from blogwriter.domain.ports import BlobNotFound, BlobStore, RenderedCarousel, RenderFailed
+from blogwriter.domain.ports import (
+    BlobNotFound,
+    BlobStore,
+    RenderedCarousel,
+    RenderedDiagram,
+    RenderFailed,
+)
 from blogwriter.domain.settings import BrandKit
 from blogwriter.render import (
     AssetIntegrityError,
@@ -345,6 +352,19 @@ class RenderServiceAdapter:
         with _mapped():
             svg = await self._renderer.render_mermaid_svg(source, brand=self._diagram_brand(brand))
         return svg.encode("utf-8")
+
+    async def render_mermaid_diagram(
+        self, source: str, brand: BrandKit | None = None
+    ) -> RenderedDiagram:
+        with _mapped():
+            diagram = await self._renderer.render_mermaid(source, brand=self._diagram_brand(brand))
+        return RenderedDiagram(
+            svg=diagram.svg.encode("utf-8"),
+            width=diagram.width,
+            height=diagram.height,
+            label_px=diagram.label_px,
+            phone_label_px=diagram.phone_label_px,
+        )
 
     async def render_mermaid_png(
         self, source: str, width: int, brand: BrandKit | None = None

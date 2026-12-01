@@ -1,8 +1,9 @@
-"""``PATCH /api/articles/{id}/published-meta``: a live article's search metadata and
-content-modified date refreshed in place (no new version, no correction note, no gate run,
-``publishedAt`` and ``htmlContent`` untouched), then the site revalidated (or its build
-dispatched) and IndexNow told; If-Match, owner only, live articles only, ``contentModifiedAt``
-between the first publication and now, new search text screened against the blocklist."""
+"""``PATCH /api/articles/{id}/published-meta``: a live article's search metadata,
+content-modified date and hero alt text refreshed in place (no new version, no correction note, no
+gate run, ``publishedAt`` and ``htmlContent`` untouched, the content hash unchanged), then the site
+revalidated (or its build dispatched) and IndexNow told; If-Match, owner only, live articles only,
+``contentModifiedAt`` between the first publication and now, new search and alt text screened
+against the blocklist and the forbidden topics."""
 
 from __future__ import annotations
 
@@ -23,8 +24,9 @@ from blogwriter.core.testing import (
     write_headers,
 )
 from blogwriter.db import Doc, Store, StoreUnavailable
-from blogwriter.domain.articles import Article, PublishState
+from blogwriter.domain.articles import Article, Illustration, PublishState
 from blogwriter.domain.base import to_iso
+from blogwriter.domain.common import MediaRef
 from blogwriter.domain.docstore import read_doc, save_singleton, update_doc
 from blogwriter.domain.settings import EmployerPolicy
 from blogwriter.domain.states import ArticleStatus
@@ -41,6 +43,7 @@ from blogwriter.publish.testing import (
     make_harness,
     make_publish_settings,
     owner_headers,
+    owner_hero,
     publish_app,
     save_blocklist,
     seed_article,
@@ -59,6 +62,7 @@ DESCRIPTION: Final = (
     "Microsoft Entra Agent ID scopes each agent token to one tool call, so a prompt injection "
     "never spends a whole tenant's access."
 )
+HERO_ALT: Final = "A gateway hands each agent a key that opens one tool"
 
 
 class FakeSite:
@@ -110,12 +114,18 @@ async def client(harness: PublishHarness) -> AsyncIterator[httpx.AsyncClient]:
 
 
 async def published(
-    harness: PublishHarness, client: httpx.AsyncClient, *, then: PublishSettings | None = None
+    harness: PublishHarness,
+    client: httpx.AsyncClient,
+    *,
+    then: PublishSettings | None = None,
+    hero: tuple[list[MediaRef], list[Illustration]] | None = None,
 ) -> Article:
-    """An article published through the job (GitHub build), then the settings ``then``
-    (default: the local site) and the clock at :data:`LATER`."""
+    """An article (with ``hero``: its media and illustrations) published through the job
+    (GitHub build), then the settings ``then`` (default: the local site) and the clock at
+    :data:`LATER`."""
     services = harness.services
-    article = await seed_article(services)
+    media, illustrations = hero if hero is not None else ([], [])
+    article = await seed_article(services, media=media, illustrations=illustrations)
     etag = (await read_doc(services.store, Article, article.id)).etag
     response = await client.post(
         f"/api/articles/{article.id}/approve", json={}, headers=owner_headers(etag)
@@ -472,6 +482,12 @@ async def test_the_bounds_are_inclusive_at_second_precision(
         {"seoDescription": "Two\nlines"},
         {"seoDescription": "d" * 171},
         {"title": "Not refreshable here"},
+        {"heroAlt": None},
+        {"heroAlt": ""},
+        {"heroAlt": "Two\nlines"},
+        {"heroAlt": "A <b>bold</b> hero"},
+        {"heroAlt": " padded"},
+        {"heroAlt": "h" * 301},
     ],
 )
 async def test_bad_requests_are_422(
@@ -560,3 +576,151 @@ async def test_the_publish_state_needs_a_first_publication(
     )
     assert response.status_code == 409
     assert response.json()["code"] == "not_live"
+
+
+# --------------------------------------------------------------------------------------------
+# The hero alt text
+# --------------------------------------------------------------------------------------------
+
+
+def illustration(media: MediaRef, alt: str, *, at: str) -> Illustration:
+    return Illustration(
+        id=Illustration.id_for(media.sha256),
+        role="hero",
+        media=media.model_copy(update={"role": "image", "alt_text": alt}),
+        alt_text=alt,
+        prompt_summary="A gateway handing out small keys",
+        job_id="illustrations-test-1",
+        created_at=at,
+    )
+
+
+async def illustrated(harness: PublishHarness) -> tuple[list[MediaRef], list[Illustration]]:
+    """The media and illustrations of an article whose hero is an AI illustration (the hero
+    media and its candidate), next to an unused candidate."""
+    services = harness.services
+    hero, data = owner_hero(alt="A hand-drawn gateway")
+    assert services.blobs is not None
+    await services.blobs.put("media", hero.name, data, content_type="image/png")
+    stamp = to_iso(services.clock.now())
+    unused = hero.model_copy(
+        update={"name": "articles/x/unused.webp", "sha256": "e" * 64, "content_type": "image/webp"}
+    )
+    return [hero], [
+        illustration(hero, "A hand-drawn gateway", at=stamp),
+        illustration(unused, "An unused sketch", at=stamp),
+    ]
+
+
+async def test_the_hero_alt_text_is_refreshed_in_place(
+    harness: PublishHarness, site: FakeSite, client: httpx.AsyncClient
+) -> None:
+    store = harness.services.store
+    article = await published(harness, client, hero=await illustrated(harness))
+    before = await read_doc(store, Article, article.id)
+    page_before = await live_doc(store)
+    assert page_before.body["heroImage"]["alt"] == "A hand-drawn gateway"
+    versions_before = len(await store.find("article-versions"))
+
+    response = await patch(client, article.id, {"heroAlt": HERO_ALT}, before.etag)
+    assert response.status_code == 200, response.text
+    after = await read_doc(store, Article, article.id)
+    assert response.json()["article"]["etag"] == after.etag
+    doc, old = after.doc, before.doc
+    hero = doc.hero_media()
+    assert hero is not None
+    assert hero.alt_text == HERO_ALT
+    assert [item.alt_text for item in doc.illustrations] == [HERO_ALT, "An unused sketch"]
+    assert doc.markdown == old.markdown
+    assert doc.version == old.version  # no new version
+    assert doc.compute_sha256() == old.compute_sha256() == doc.publish.last_published_sha256
+    assert doc.content_sha256 == old.content_sha256
+    assert doc.gates == old.gates
+    assert doc.publish == old.publish
+    assert len(await store.find("article-versions")) == versions_before
+
+    page = await live_doc(store)
+    assert response.json()["documentEtag"] == page.etag
+    assert page.body["heroImage"] == {**page_before.body["heroImage"], "alt": HERO_ALT}
+    assert page.body["updatedAt"] == contract_time(LATER)
+    unchanged = {"heroImage", "updatedAt"}
+    assert {k: v for k, v in page.body.items() if k not in unchanged} == {
+        k: v for k, v in page_before.body.items() if k not in unchanged
+    }
+    assert validate_published_doc(page.body, now=LATER) == []
+    assert site.revalidated == [[SLUG]]
+    assert indexnow_posts(harness)[-1]["urlList"] == [ARTICLE_URL]
+
+
+async def test_a_new_hero_alt_text_is_screened(
+    harness: PublishHarness, client: httpx.AsyncClient
+) -> None:
+    store = harness.services.store
+    article = await published(harness, client, hero=await illustrated(harness))
+    await save_blocklist(store, ["Contoso"], now=to_iso(LATER))
+    policy = EmployerPolicy.default(to_iso(LATER)).model_copy(
+        update={"forbidden_topics": ["layoffs"]}
+    )
+    await save_singleton(store, policy, if_match=None)
+    etag = await etag_of(store, article.id)
+    page = await live_doc(store)
+
+    blocked = await patch(client, article.id, {"heroAlt": "Contoso's gateway at night"}, etag)
+    assert blocked.status_code == 422
+    assert blocked.json()["code"] == "confidential_text"
+    assert "Contoso" not in blocked.text
+    assert [finding["field"] for finding in blocked.json()["findings"]] == ["heroAlt"]
+
+    forbidden = await patch(client, article.id, {"heroAlt": "A gateway after the layoffs"}, etag)
+    assert forbidden.status_code == 422
+    assert forbidden.json()["code"] == "forbidden_topic"
+    assert forbidden.json()["detail"].startswith("The hero alt text ")
+    assert "layoffs" not in forbidden.text
+    assert [(f["field"], f["ref"]) for f in forbidden.json()["findings"]] == [
+        ("heroAlt", "topic-1")
+    ]
+    both = await patch(
+        client,
+        article.id,
+        {"heroAlt": "A gateway after the layoffs", "seoTitle": "What the layoffs meant"},
+        etag,
+    )
+    assert both.status_code == 422
+    assert both.json()["detail"].startswith(
+        "The search title or description and the hero alt text touch a topic "
+    )
+    assert [(f["field"], f["ref"]) for f in both.json()["findings"]] == [
+        ("meta.seoTitle", "topic-1"),
+        ("heroAlt", "topic-1"),
+    ]
+    assert await etag_of(store, article.id) == etag
+    assert (await live_doc(store)).etag == page.etag
+
+
+async def test_the_typographic_card_has_no_alt_text_of_its_own(
+    harness: PublishHarness, client: httpx.AsyncClient
+) -> None:
+    store = harness.services.store
+    article = await published(harness, client)  # no hero image: the card, alt = the title
+    etag = await etag_of(store, article.id)
+    page = await live_doc(store)
+    response = await patch(client, article.id, {"heroAlt": HERO_ALT}, etag)
+    assert response.status_code == 409
+    assert response.json()["code"] == "no_hero_image"
+    assert await etag_of(store, article.id) == etag
+    assert (await live_doc(store)).etag == page.etag
+
+
+async def test_a_live_page_that_shows_the_card_is_not_given_the_alt_text(
+    harness: PublishHarness, client: httpx.AsyncClient
+) -> None:
+    store = harness.services.store
+    article = await published(harness, client, hero=await illustrated(harness))
+    live = await live_doc(store)
+    card = {**live.body["ogImage"], "alt": live.body["title"]}
+    await store.upsert("published-blogs", {**live.body, "heroImage": card})
+    etag = await etag_of(store, article.id)
+    response = await patch(client, article.id, {"heroAlt": HERO_ALT}, etag)
+    assert response.status_code == 409
+    assert response.json()["code"] == "no_hero_image"
+    assert await etag_of(store, article.id) == etag  # checked before the article is written

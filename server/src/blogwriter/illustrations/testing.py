@@ -153,21 +153,24 @@ def plan_reply(count: int = 3) -> PlanOut:
             section="",
             concept="Each tool call gets its own small key",
             prompt="A row of small glass keys on a calm teal surface, each fitted to one door.",
-            alt_text="Small glass keys in a row, each fitted to its own small door.",
+            alt_text="Per-call scopes as small glass keys in a row, each fitted to its own door.",
+            caption="Each tool call gets a key that opens one door, not the whole building.",
         ),
         BriefOut(
             role="inline",
             section=HEADINGS[0],
             concept="A narrow beam that lights only one step",
             prompt="A narrow beam of light falling on a single stone step in a dark stairwell.",
-            alt_text="A narrow beam of light on one step of a dark stairwell.",
+            alt_text="A narrow scope as a beam of light on one step of a dark stairwell.",
+            caption="A per-call scope lights the one step the agent is taking.",
         ),
         BriefOut(
             role="inline",
             section=HEADINGS[1],
             concept="A gate that hands out one pass at a time",
             prompt="A slim archway handing a single glowing token to a passing paper boat.",
-            alt_text="A slim archway handing one glowing token to a paper boat.",
+            alt_text="A gateway issuing one token per call, as an archway and a paper boat.",
+            caption="The gateway hands out one token per call and logs each one.",
         ),
     ]
     return PlanOut(illustrations=briefs[:count])

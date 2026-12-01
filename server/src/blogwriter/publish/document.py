@@ -215,6 +215,21 @@ def search_meta_block(meta: ArticleMeta) -> dict[str, object] | None:
     return block or None
 
 
+def _asset_entry(asset: PublishedAsset) -> dict[str, object]:
+    """One ``assets[]`` item: path, blob and hash, then the size and what the file is a
+    rendition of when it is one of an illustration's (``publish.renditions``)."""
+    entry: dict[str, object] = {"path": asset.path, "blob": asset.blob, "sha256": asset.sha256}
+    if asset.width is not None:
+        entry["width"] = asset.width
+    if asset.height is not None:
+        entry["height"] = asset.height
+    if asset.variant_of is not None:
+        entry["variantOf"] = asset.variant_of
+    if asset.crop is not None:
+        entry["crop"] = asset.crop
+    return entry
+
+
 def modified_instant(moment: datetime | str | None, *, published_at: str, updated_at: str) -> str:
     """``contentModifiedAt`` in the contract's format: ``moment`` (a datetime or a domain
     timestamp; ``None`` when unknown means ``publishedAt``) kept between ``publishedAt`` and
@@ -310,9 +325,7 @@ def build_published_document(
         "height": image.height,
     }
     doc["ogImage"] = {"url": og_asset.path, "width": OG_WIDTH, "height": OG_HEIGHT}
-    doc["assets"] = [
-        {"path": asset.path, "blob": asset.blob, "sha256": asset.sha256} for asset in assets
-    ]
+    doc["assets"] = [_asset_entry(asset) for asset in assets]
     doc["readingTimeMinutes"] = rendered.reading_time_minutes
     doc["wordCount"] = rendered.word_count
     doc["toc"] = [

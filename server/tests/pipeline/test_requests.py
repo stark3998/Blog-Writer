@@ -10,6 +10,8 @@ from importlib import resources
 from pathlib import Path
 from typing import cast
 
+import pytest
+
 from blogwriter.ai.schema import compile_schema
 from blogwriter.ai.types import Request, Sensitivity, TextPart
 from blogwriter.domain.base import sha256_hex
@@ -20,7 +22,7 @@ from blogwriter.domain.voice import StyleGuide
 from blogwriter.pipeline import drafting_request
 from blogwriter.pipeline.links import LinkTarget, LinkTargets
 from blogwriter.pipeline.models import CritiqueOut, InterviewOut, OutlineOut
-from blogwriter.pipeline.prompting import DRAFT, PROMPT_NAMES, fenced, load_prompt
+from blogwriter.pipeline.prompting import DRAFT, OUTLINE, PROMPT_NAMES, REVISE, fenced, load_prompt
 from blogwriter.pipeline.requests import (
     critique_request,
     drafting_prefix,
@@ -381,7 +383,7 @@ def test_the_outline_asks_for_the_search_metadata() -> None:
     assert {"seoTitle", "seoDescription"} <= set(required)  # strict: present, maybe null
     assert "60 characters" in str(properties["seoTitle"])
     assert "120 to 155 characters" in str(properties["seoDescription"])
-    prompt = " ".join(load_prompt("outline.v2").text.split())
+    prompt = " ".join(load_prompt(OUTLINE).text.split())
     assert "seo_title" in prompt
     assert "at most 60 characters" in prompt
     assert "Microsoft officially names it" in prompt
@@ -393,6 +395,28 @@ def test_the_outline_asks_for_the_search_metadata() -> None:
     older = outline_reply().model_dump(mode="json", by_alias=True)
     del older["seoTitle"], older["seoDescription"]
     assert OutlineOut.model_validate(older).seo_title is None
+
+
+@pytest.mark.parametrize("name", [DRAFT, REVISE])
+def test_new_diagrams_are_drawn_for_a_phone_and_described(name: str) -> None:
+    """The diagram rules of the current drafting and revising prompts: top to bottom, small,
+    short labels, and the accessible title and description the published image uses as its
+    alt text and caption (``publish.diagram_text``)."""
+    prompt = " ".join(load_prompt(name).text.split())
+    assert "`flowchart TD`" in prompt
+    assert "Never `LR` or `RL`" in prompt or "never `LR` or `RL`" in prompt
+    assert "at most about 8 nodes" in prompt.lower()
+    assert "never more than 2 side by side" in prompt
+    assert "at most 4 words" in prompt
+    assert "`accTitle: ` followed by the claim the diagram makes, in one line" in prompt
+    assert "`accDescr: ` followed by one or two sentences stating the facts it shows" in prompt
+    assert "sequenceDiagram" not in prompt
+
+
+def test_the_outline_plans_a_diagram_that_reads_on_a_phone() -> None:
+    prompt = " ".join(load_prompt(OUTLINE).text.split())
+    assert "a top-to-bottom flow of at most about 8 steps" in prompt
+    assert "never more than 2 side by side" in prompt
 
 
 def test_prompt_versions_are_pinned() -> None:

@@ -29,6 +29,7 @@ __all__ = [
     "FINDING_REF_PATTERN",
     "MAX_FINDING_FIELD",
     "MAX_FINDING_MESSAGE",
+    "MAX_FINDING_QUOTE",
     "MAX_QUOTE_CHARS",
     "MAX_SERVED_BY",
     "MAX_STORED_FINDINGS",
@@ -62,6 +63,8 @@ FINDING_REF_PATTERN: Final = r"^[!#-\[\]-~]{1,200}$"
 MAX_FINDING_FIELD: Final = 200
 """Longest ``Finding.field`` (a document field path such as ``slides[2]``)."""
 """Printable ASCII without ``"`` and ``\\`` (ids, citation ids, URLs): never escaped in JSON."""
+MAX_FINDING_QUOTE: Final = 400
+"""Longest ``Finding.quote`` (the claims checker quotes at most 400 characters)."""
 _CODE_RE: Final = re.compile(CODE_PATTERN)
 
 
@@ -79,7 +82,10 @@ class Finding(DomainModel):
     is owner-facing and must not quote confidential matches (say "matches a blocklisted name",
     never the name). ``ref`` points at a related document part (a citation id, a story id, a
     similar post id). ``overridable`` findings may be overridden by the owner with a recorded
-    reason (manual publish only).
+    reason (manual publish only); a post's unsupported claim without digits is overridable by
+    the owner's confirmation that it is true (``Post.claim_confirmations``). ``quote`` is the
+    exact text of the document the finding is about (the post sentence the claims check could
+    not match), left out when unset; it is never a confidential match.
     """
 
     code: Code
@@ -91,6 +97,9 @@ class Finding(DomainModel):
     overridable: bool = False
     field: str | None = Field(
         default=None, min_length=1, max_length=MAX_FINDING_FIELD, exclude_if=_is_none
+    )
+    quote: str | None = Field(
+        default=None, min_length=1, max_length=MAX_FINDING_QUOTE, exclude_if=_is_none
     )
 
     @model_validator(mode="after")

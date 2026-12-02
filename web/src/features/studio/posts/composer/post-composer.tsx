@@ -1,6 +1,6 @@
 import { Archive, CircleAlert, EllipsisVertical, FileText, ListChecks, Repeat2, Save, Sparkles, Undo2 } from 'lucide-react';
-import { useId, useRef, useState, type ReactNode } from 'react';
-import { Link } from 'react-router';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Link, useSearchParams } from 'react-router';
 
 import { Alert, AlertActions, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import {
@@ -37,11 +37,14 @@ import { canRepurpose, usePillars, usePost, useRepurpose } from '@/features/stud
 import { CarouselBuilder, focusSlide } from '../carousel/carousel-builder';
 import { feedAuthor, feedMedia } from '../components/feed-parts';
 import { PostStatusBadge } from '../components/status-badge';
+import { claimBlockers, claimItems, claimsResolved, quotesToHash, type ClaimItem } from '../model/claims';
 import { postErrorSentence, reviewOnlyReason } from '../model/labels';
 import { canMove } from '../model/machines';
+import { SETTING_FINDINGS, UNFINISHED_FINDINGS, uniqueReasons, type ApprovalReason } from '../model/reasons';
 import { readSpec, slideTexts, specErrors, specJson, type CarouselSpec, type SpecError } from '../model/slides';
 import { addHashtag, hashtagsInText, removeHashtag, replaceHook, utf16Offset } from '../model/text';
 import {
+  findingSlide,
   goLivePath,
   hasSlides,
   isApproved,
@@ -52,10 +55,11 @@ import {
   type Post,
   type Versioned,
 } from '../model/types';
-import { useBrand, useCadence, useLiveLint, useMachines } from '../queries';
+import { useBrand, useCadence, useClaimDigests, useLiveLint, useMachines } from '../queries';
 
 import { ApprovalPanel } from './approval-panel';
 import { ChecksPanel } from './checks-panel';
+import { ClaimsPanel } from './claims-panel';
 import { HookPicker } from './hook-picker';
 import { LeaveGuard } from './leave-guard';
 import { LintPanel } from './lint-panel';
@@ -92,6 +96,52 @@ function readOnlyReason(post: Post): string {
   }
 }
 
+/** The codes the claims panel explains in place. */
+const CONFIRM_HANDLES = [
+  'etag_mismatch',
+  'claims_check_stale',
+  'claim_not_flagged',
+  'claim_not_confirmable',
+  'read_only_state',
+] as const;
+
+/**
+ * What the last near-duplicate check found, worth knowing before approving. It never blocks the
+ * button: approving checks near-duplicates again on the current text (the stored result may be
+ * about an older one), and refuses if the post is still too close to a recent one.
+ */
+function nearDuplicateNotes(post: Post): string[] {
+  const state = post.nearDuplicate;
+  if (!state || state.passed) return [];
+  return (state.findings ?? [])
+    .filter((finding) => finding.severity === 'block')
+    .map((finding) =>
+      finding.code === 'near-duplicate'
+        ? `The last check found it ${finding.message.charAt(0).toLowerCase()}${finding.message.slice(1)} If it still is, approving is refused: rewrite it.`
+        : `${finding.message} Approving checks near-duplicates again.`,
+    );
+}
+
+/**
+ * Why the live lint stops approval: a setting the lint needs (named, with its link) apart from
+ * the problems in the text (counted: the Checks list them).
+ */
+function lintBlockers(findings: readonly Finding[]): ApprovalReason[] {
+  const blocking = findings.filter((finding) => finding.severity === 'block');
+  const reasons: ApprovalReason[] = [];
+  for (const finding of blocking) {
+    if (SETTING_FINDINGS.has(finding.code)) reasons.push({ text: finding.message, actions: ['settings'] });
+    else if (UNFINISHED_FINDINGS.has(finding.code)) reasons.push({ text: finding.message });
+  }
+  const inText = blocking.filter((finding) => !SETTING_FINDINGS.has(finding.code) && !UNFINISHED_FINDINGS.has(finding.code)).length;
+  if (inText > 0) {
+    reasons.push({
+      text: `${String(inText)} ${inText === 1 ? 'problem in the text blocks' : 'problems in the text block'} approval: see Checks.`,
+    });
+  }
+  return reasons;
+}
+
 /** The codes the save shows in place (fields, slides, notices) instead of a toast. */
 const SAVE_HANDLES = [
   'etag_mismatch',
@@ -108,12 +158,38 @@ const SAVE_HANDLES = [
   'unsupported_format',
 ] as const;
 
-function Section({ title, children, aside }: { title: string; children: ReactNode; aside?: ReactNode }) {
+/**
+ * The parts of the composer a link can open (`?focus=`): Today's items link to the step a post
+ * needs next (the sentences to confirm, the checks, the slides, the approval or a later slot).
+ * The sentences to confirm sit in the Checks (the claims panel, `data-part="claims"`): without
+ * them the Checks open instead.
+ */
+type ComposerPart = 'checks' | 'claims' | 'slides' | 'approval';
+const COMPOSER_PARTS: ReadonlySet<string> = new Set<ComposerPart>(['checks', 'claims', 'slides', 'approval']);
+
+/** The heading of the part a link names, or `null` when the post has no such part. */
+function partHeading(part: string): HTMLElement | null {
+  const section =
+    document.querySelector(`[data-part="${part}"]`) ?? (part === 'claims' ? document.querySelector('[data-part="checks"]') : null);
+  return section?.querySelector<HTMLElement>('h2, h3') ?? null;
+}
+
+function Section({
+  title,
+  children,
+  aside,
+  part,
+}: {
+  title: string;
+  children: ReactNode;
+  aside?: ReactNode;
+  part?: ComposerPart;
+}) {
   const headingId = useId();
   return (
-    <section aria-labelledby={headingId} className="grid min-w-0 gap-4 lg:col-start-1">
+    <section aria-labelledby={headingId} data-part={part} className="grid min-w-0 scroll-mt-6 gap-4 lg:col-start-1">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 id={headingId} className="font-serif text-2xl font-medium text-ink">
+        <h2 id={headingId} tabIndex={-1} className="font-serif text-2xl font-medium text-ink outline-none">
           {title}
         </h2>
         {aside}
@@ -191,6 +267,24 @@ function ComposerBody({ versioned, onReload }: { versioned: Versioned<Post>; onR
   // `entity.changed` refreshes the post.
   useLiveEvents(post.status === 'generating');
 
+  // A link that names a part (`?focus=checks`) opens the composer there, once.
+  const [params] = useSearchParams();
+  const focusPart = params.get('focus');
+  const focused = useRef<string | null>(null);
+  useEffect(() => {
+    if (focusPart === null || !COMPOSER_PARTS.has(focusPart) || focused.current === focusPart) return;
+    const heading = partHeading(focusPart);
+    if (!heading) return;
+    focused.current = focusPart;
+    heading.scrollIntoView({ block: 'start' });
+    heading.focus({ preventScroll: true });
+  }, [focusPart]);
+
+  // The claims check's sentences, and which of them the owner confirmed (by their SHA-256).
+  const digests = useClaimDigests(postId, quotesToHash(post));
+  const claims = claimItems(post, digests);
+  const resolved = claimsResolved(post, claims);
+
   const pillarList = pillars.data?.item.pillars ?? [];
   const pillar = pillarList.find((candidate) => candidate.id === draft.text.pillar);
   const approvedHashtags = pillar?.hashtags ?? (draft.text.pillar === post.pillar ? (post.hashtags ?? []) : []);
@@ -235,6 +329,16 @@ function ComposerBody({ versioned, onReload }: { versioned: Versioned<Post>; onR
   // A post that went out (a derivative too: it lives under its article's header) can become an idea.
   const repurpose = useRepurpose();
   const repurposable = canRepurpose({ kind: 'post', status: post.status });
+  const confirmClaim = useApiMutation('post', '/api/posts/{post_id}/claims/confirm', {
+    updates: () => detail,
+    invalidates: [queryKeys.posts.lists(), queryKeys.today],
+    handles: CONFIRM_HANDLES,
+    errorToast: 'Couldn’t confirm the sentence.',
+    successToast: 'Confirmed. That sentence no longer blocks approval.',
+    onError: (error) => {
+      if (isProblem(error, 'etag_mismatch')) onReload();
+    },
+  });
   const archive = useApiMutation('post', '/api/posts/{post_id}/archive', {
     updates: () => detail,
     invalidates: [queryKeys.posts.lists(), queryKeys.today],
@@ -278,6 +382,14 @@ function ComposerBody({ versioned, onReload }: { versioned: Versioned<Post>; onR
   function startRender() {
     render.mutate({ params: { path: { post_id: postId } } });
   }
+  function confirm(item: ClaimItem) {
+    if (item.quote === undefined || item.field === undefined) return;
+    confirmClaim.mutate({
+      params: { path: { post_id: postId } },
+      body: { field: item.field, quote: item.quote },
+      ifMatch: versioned.etag,
+    });
+  }
   function startChecks() {
     runChecks.mutate({ params: { path: { post_id: postId } } });
   }
@@ -297,11 +409,17 @@ function ComposerBody({ versioned, onReload }: { versioned: Versioned<Post>; onR
     : [];
   const textError = fieldErrors(saveError).displayText;
 
-  const blockedBy: string[] = [];
-  if (draft.dirty) blockedBy.push('Save your changes first.');
-  if (lint.isFetching && !lint.current) blockedBy.push('Wait for the lint to finish.');
-  else if (blocking > 0) blockedBy.push('Fix the problems that block approval.');
-  if (slidesFormat && !rendered && !draft.dirty) blockedBy.push('Render the slides first.');
+  // Each reason names what stops approval and what to do about it, with the control that does it.
+  const reasons: ApprovalReason[] = [];
+  if (draft.dirty) reasons.push({ text: 'Save your changes first.' });
+  if (lint.isFetching && !lint.current) reasons.push({ text: 'Wait for the lint to finish.' });
+  else if (blocking > 0) reasons.push(...lintBlockers(findings));
+  if (slidesFormat && !rendered && !draft.dirty) reasons.push({ text: 'Render the slides first.', actions: ['render'] });
+  // The stored checks are about the saved text: while there are edits, saving comes first.
+  // Near-duplicates are left to the approve route, which checks them again on the current text.
+  if (!draft.dirty) reasons.push(...claimBlockers(post, claims));
+  const blockedBy = uniqueReasons(reasons);
+  const notes = draft.dirty ? [] : nearDuplicateNotes(post);
 
   const author = feedAuthor(brand.data?.item);
   const media = feedMedia({ format: draft.text.format, media: post.media, documentTitle: draft.spec?.title ?? post.documentTitle });
@@ -314,6 +432,17 @@ function ComposerBody({ versioned, onReload }: { versioned: Versioned<Post>; onR
     const end = utf16Offset(text, finding.end ?? finding.start ?? 0);
     element.focus();
     element.setSelectionRange(start, Math.max(start, end));
+  }
+
+  /** "Edit the text" on a flagged claim: its slide, or the sentence selected in the text. */
+  function editClaim(item: ClaimItem) {
+    const slide = findingSlide(item.finding);
+    if (slide !== undefined) {
+      focusSlide(postId, slide);
+      return;
+    }
+    textareaRef.current?.scrollIntoView({ block: 'center' });
+    showInText(item.finding);
   }
 
   // A rewrite first returns an approved post to Draft, then Draft -> Writing.
@@ -519,7 +648,7 @@ function ComposerBody({ versioned, onReload }: { versioned: Versioned<Post>; onR
         </aside>
 
         {slidesFormat ? (
-          <Section title={draft.text.format === 'image_card' ? 'Image card' : 'Slides'}>
+          <Section title={draft.text.format === 'image_card' ? 'Image card' : 'Slides'} part="slides">
             {draft.textDirty && draft.text.format !== post.format ? (
               <p className="text-sm text-ink-muted">Save the post to switch its format; then the slides open here.</p>
             ) : (
@@ -549,7 +678,7 @@ function ComposerBody({ versioned, onReload }: { versioned: Versioned<Post>; onR
           </Section>
         ) : null}
 
-        <Section title="Checks">
+        <Section title="Checks" part="checks">
           <LintPanel
             findings={findings}
             truncated={truncated}
@@ -564,20 +693,40 @@ function ComposerBody({ versioned, onReload }: { versioned: Versioned<Post>; onR
           <ChecksPanel
             post={post}
             failing={failing}
+            claimsResolved={resolved}
             running={runChecks.isPending || checkRunning}
             onRun={post.status === 'generating' ? undefined : startChecks}
             disabledReason={draft.dirty ? 'Save first: the checks run on the saved post.' : undefined}
           />
           {checkJob ? <JobTimeline jobId={checkJob} title="Running the checks" labels={{ check: 'Lint, claims and near-duplicates' }} /> : null}
+          <ClaimsPanel
+            items={claims}
+            readOnly={!editable}
+            dirty={draft.dirty}
+            pending={confirmClaim.isPending ? confirmClaim.variables.body.quote : undefined}
+            error={confirmClaim.error}
+            onConfirm={confirm}
+            onEdit={editClaim}
+            onRunChecks={
+              post.status === 'generating'
+                ? undefined
+                : () => {
+                    confirmClaim.reset();
+                    startChecks();
+                  }
+            }
+          />
         </Section>
 
-        <Section title="Approval">
+        <Section title="Approval" part="approval">
           <ApprovalPanel
             post={post}
             etag={versioned.etag}
             machines={machines}
             timeZone={post.slot?.timezone ?? cadence.data?.item.timezone}
             blockedBy={blockedBy}
+            notes={notes}
+            checksBusy={runChecks.isPending || checkRunning || post.status === 'generating'}
             onFailingChecks={setFailing}
             onRunChecks={startChecks}
             onRender={slidesFormat ? startRender : undefined}

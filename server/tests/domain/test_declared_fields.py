@@ -47,6 +47,36 @@ def test_a_finding_names_its_field_only_when_it_has_one() -> None:
         Finding(code="x", severity="warn", message="Too long.", field="f" * 201)
 
 
+def test_a_finding_carries_its_quote_only_when_it_has_one() -> None:
+    plain = Finding(code="unsupported-claim", severity="block", message="Not in the story.")
+    assert "quote" not in plain.model_dump(by_alias=True)
+    quoted = Finding.model_validate({**plain.model_dump(by_alias=True), "quote": "We did it."})
+    assert quoted.quote == "We did it."
+    assert quoted.model_extra == {}
+    assert quoted.model_dump(by_alias=True)["quote"] == "We did it."
+    schema = Finding.model_json_schema(mode="serialization")
+    assert "quote" in schema["properties"]
+    assert "quote" not in schema.get("required", [])
+    with pytest.raises(ValueError, match="quote"):
+        Finding(code="x", severity="warn", message="Too long.", quote="q" * 401)
+
+
+def test_claim_confirmations_are_declared_and_default_to_none() -> None:
+    post = sample_document(Post, display_text="Hello", lane="native", pillar="agents")
+    assert post.claim_confirmations == []
+    stored = post.to_document()
+    assert stored["claimConfirmations"] == []
+    confirmation = {"field": "displayText", "quoteSha256": "0" * 64, "confirmedAt": SAMPLE_NOW}
+    read = Post.from_document({**stored, "claimConfirmations": [confirmation]})
+    assert read.claim_confirmations[0].quote_sha256 == "0" * 64
+    assert read.model_extra == {}
+    # Older documents without the field read as no confirmations.
+    del stored["claimConfirmations"]
+    assert Post.from_document(stored).claim_confirmations == []
+    with pytest.raises(ValueError, match=r"quoteSha256|quote_sha256"):
+        Post.from_document({**stored, "claimConfirmations": [{**confirmation, "quoteSha256": "x"}]})
+
+
 def test_a_check_counts_what_it_left_out() -> None:
     state = CheckState(ran_at=SAMPLE_NOW, content_sha256="0" * 64, passed=True)
     assert state.truncated == 0

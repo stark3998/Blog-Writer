@@ -73,7 +73,9 @@ describe('the snapshot form', () => {
   it('opens from the inbox card without leaving Today', async () => {
     setup();
     const { user, router } = renderApp('/today');
-    await user.click(await screen.findByRole('button', { name: 'Log the numbers: Log the 48-hour numbers for your post' }));
+    // The card names its post by its hook; the reminder's sentence says why.
+    await user.click(await screen.findByRole('button', { name: 'Log the numbers: Agents need identities, not shared keys.' }));
+    expect(screen.getByText('Log the 48-hour numbers for your post')).toBeInTheDocument();
     expect(await openForm()).toBeInTheDocument();
     expect(router.state.location.pathname).toBe('/today');
   });

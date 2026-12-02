@@ -5,6 +5,7 @@ import { Link } from 'react-router';
 import { Alert, AlertActions, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import type { components } from '@/lib/api/schema';
+import { cn } from '@/lib/cn';
 
 import { kindMeta, safeHref, type TodayItem } from './lib/items';
 import { momentWords, spanWords, timeOf } from './lib/time';
@@ -27,6 +28,28 @@ interface Notice {
   readonly title: string;
   readonly body: ReactNode;
   readonly action: { readonly label: string; readonly href: string };
+}
+
+/** Why work waits on a setting the server raised (`owner_input:<code>`). */
+const SETTING_NOTES: Readonly<Record<string, string>> = {
+  'owner_input:blocklist':
+    'Every post is checked against it before approval, so no draft can be approved until it is saved. An empty list is fine if you have no names to block.',
+  'owner_input:ai_use_confirmed':
+    'The claims check sends anonymized work details to the models only once you confirm your employer’s AI-use policy covers that. Until then no draft can pass it.',
+};
+
+/** Settings > Policy holds the blocklist and the AI-use policy. */
+const POLICY = '/settings/policy';
+
+function settingNotice(item: TodayItem): Notice {
+  const href = safeHref(item.href);
+  return {
+    id: item.id,
+    tone: item.priority === 'urgent' ? 'error' : 'warn',
+    title: item.title,
+    body: <p>{SETTING_NOTES[item.id] ?? 'Work waits on this until it is set up.'}</p>,
+    action: { label: href === POLICY ? 'Open Blocklist & policy' : kindMeta(item.kind).action, href },
+  };
 }
 
 function spend(brake: NonNullable<SystemStatus['brake']>): string {
@@ -63,6 +86,10 @@ export function noticesFor({
     });
   }
   for (const item of items) {
+    if (item.kind !== 'reconnect_linkedin') {
+      notices.push(settingNotice(item));
+      continue;
+    }
     const day = status?.expiry.linkedinTokenDay;
     notices.push({
       id: item.id,
@@ -131,20 +158,23 @@ interface TodayNoticesProps {
   statusFailed: boolean;
   onRetryStatus: () => void;
   autonomy: AutonomyView | undefined;
-  /** The inbox's `reconnect_linkedin` items. */
+  /** The inbox's notices (`splitInbox`): LinkedIn reconnects and settings work waits on. */
   items: readonly TodayItem[];
+  /** Placement on the page (above the inbox on a phone, atop the column beside it when wide). */
+  className?: string;
 }
 
 /**
- * Safe mode, LinkedIn reconnects, the spending brake, the pause switch and the portfolio token:
- * standing notices above the inbox (not live regions: they are there when the page opens).
+ * Safe mode, settings work waits on (the blocklist, the AI-use policy), LinkedIn reconnects, the
+ * spending brake, the pause switch and the portfolio token: standing notices (not live regions:
+ * they are there when the page opens).
  */
-export function TodayNotices({ status, statusFailed, onRetryStatus, autonomy, items }: TodayNoticesProps) {
+export function TodayNotices({ status, statusFailed, onRetryStatus, autonomy, items, className }: TodayNoticesProps) {
   const now = useNow();
   const notices = noticesFor({ status, autonomy, items, now });
   if (notices.length === 0 && !statusFailed) return null;
   return (
-    <section aria-labelledby="today-notices" className="mb-10 grid max-w-measure gap-3">
+    <section aria-labelledby="today-notices" className={cn('grid gap-3', className)}>
       <h2 id="today-notices" className="sr-only">
         Notices
       </h2>

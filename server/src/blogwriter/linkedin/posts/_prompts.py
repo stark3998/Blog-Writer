@@ -18,9 +18,9 @@ type PromptName = Literal[
 ]
 
 PROMPT_VERSIONS: Final[dict[PromptName, int]] = {
-    "system": 1,
+    "system": 2,  # v2: only what the material states (no invented first-person facts)
     "derive": 1,
-    "native": 1,
+    "native": 2,  # v2: the story goes only as far as the material
     "quick_take": 1,
     "repurpose": 1,
     "regenerate": 1,

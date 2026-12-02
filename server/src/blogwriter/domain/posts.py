@@ -20,8 +20,10 @@ linkedin before approval. ``payload`` is excluded from indexing (Terraform ``/pa
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
-from typing import Annotated, Any, ClassVar, Final, Literal, Self, cast
+from typing import Annotated, Any, ClassVar, Final, Literal, Protocol, Self, cast
 
 from pydantic import Field, computed_field, model_validator
 
@@ -39,15 +41,26 @@ from blogwriter.domain.base import (
     ZoneName,
     derived_id,
 )
-from blogwriter.domain.common import Finding, MediaRef, ServedByRecord
+from blogwriter.domain.common import MAX_FINDING_FIELD, Finding, MediaRef, ServedByRecord
 from blogwriter.domain.hashing import approval_hash
-from blogwriter.domain.states import POST_MACHINE, KitState, PostStatus, TransitionError
+from blogwriter.domain.states import (
+    POST_MACHINE,
+    ArticleStatus,
+    KitState,
+    PostStatus,
+    TransitionError,
+)
 from blogwriter.domain.weeks import slot_utc
 
 __all__ = [
+    "MAX_CLAIM_CONFIRMATIONS",
     "Approval",
+    "ApprovalFix",
+    "ApprovalReadiness",
+    "ApprovalState",
     "Attribution",
     "CheckState",
+    "ClaimConfirmation",
     "GoLiveMode",
     "HookType",
     "HookVariant",
@@ -60,6 +73,7 @@ __all__ = [
     "PostFormat",
     "PublishIntent",
     "PublishOutcome",
+    "ReadinessCheck",
     "Slot",
     "StagingState",
     "into_kit",
@@ -197,6 +211,23 @@ class CheckState(DomainModel):
     truncated: int = Field(default=0, ge=0)
 
 
+MAX_CLAIM_CONFIRMATIONS: Final = 50
+"""Claim confirmations kept on a post (the newest; the checker lists at most 40 claims)."""
+
+
+class ClaimConfirmation(DomainModel):
+    """The owner confirmed that a sentence the derived-claims check could not match to the
+    material is true: their own experience, which only they can vouch for.
+
+    Bound to the SHA-256 of exactly that text (``quote_sha256``, UTF-8) in that published field
+    (``displayText``, ``slides[2]``...): it counts only while that exact text is still in that
+    field, so any edit of the sentence voids it. Never the sentence itself."""
+
+    field: str = Field(min_length=1, max_length=MAX_FINDING_FIELD)
+    quote_sha256: Sha256Hex
+    confirmed_at: Timestamp
+
+
 class Attribution(DomainModel):
     """Inline attribution for a research-derived claim: publisher and title, never a URL."""
 
@@ -283,6 +314,12 @@ class Post(Document):
     lint: CheckState | None = None
     derived_claims: CheckState | None = None
     near_duplicate: CheckState | None = None
+    claim_confirmations: list[ClaimConfirmation] = Field(
+        default_factory=list[ClaimConfirmation], max_length=MAX_CLAIM_CONFIRMATIONS
+    )
+    """Sentences the owner confirmed as true (``POST /api/posts/{id}/claims/confirm``). They
+    let the derived-claims check pass when its only blockers are confirmed unsupported claims
+    without digits; they are not part of the approval hash (the owner confirms, then approves)."""
     approval: Approval | None = None
     staging: StagingState | None = None
     intent: PublishIntent | None = None
@@ -347,6 +384,67 @@ class Post(Document):
         if self.kit is not None and self.kit.scheduled_at is not None:
             return self.kit.scheduled_at
         return self.slot.utc if self.slot is not None else None
+
+
+type ApprovalState = Literal[
+    "ready",
+    "needs_confirmation",
+    "blocked",
+    "slot_passed",
+    "checks_stale",
+    "needs_render",
+    "needs_article",
+]
+"""How close a draft post is to approval, as the one next step (:class:`ApprovalReadiness`)."""
+
+
+type ApprovalFix = Literal["settings", "edit", "run_checks", "slot"]
+"""What clears a draft's blockers (:class:`ApprovalReadiness`): ``settings`` (save the blocklist
+or confirm the employer AI-use policy, in Settings > Policy), ``edit`` (only an edit of the post
+clears it), ``run_checks`` (a check did not finish, or ran before a setting was saved: run the
+checks again) or ``slot`` (pick another slot)."""
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalReadiness:
+    """What stands between a draft post and its approval (never stored).
+
+    ``state`` is the one next step, the first that applies of: ``needs_article`` (a derivative
+    waits for its article's approval), ``blocked`` (only an edit, a setting, a new run of the
+    checks or another slot clears it: ``blockers``), ``checks_stale`` (the claims were not
+    checked on the current text), ``needs_render`` (the slides or the card are not rendered),
+    ``needs_confirmation`` (``to_confirm`` sentences only the owner can confirm),
+    ``slot_passed`` (pick a later time), ``ready``. ``to_confirm`` and ``blockers`` are filled
+    whatever the state; ``blockers`` are short owner-facing phrases without content ("2 numbers
+    not in the material"), what clears them first leading. ``fix`` is what clears them first
+    (``None``: no blockers), the first that applies of ``settings`` (every draft waits on it,
+    and the checks it stopped are incomplete), ``edit``, ``run_checks`` and ``slot``.
+    """
+
+    state: ApprovalState
+    to_confirm: int = 0
+    blockers: tuple[str, ...] = ()
+    fix: ApprovalFix | None = None
+
+
+class ReadinessCheck(Protocol):
+    """``blogwriter.linkedin.posts.approval_readiness``: :class:`ApprovalReadiness` of a draft
+    post from what is stored on it, without I/O. The caller passes what the post does not hold:
+    ``article_status`` (a derivative's article; ``None`` when it was not found), whether the
+    blocklist is saved and whether the employer AI-use policy is confirmed (a check that failed
+    closed on a setting saved since needs a new run, not the setting). Packages that may not
+    import the posts package (the planner's Today) receive it from the wiring
+    (:mod:`blogwriter.main`)."""
+
+    def __call__(
+        self,
+        post: Post,
+        *,
+        now: datetime,
+        article_status: ArticleStatus | None,
+        blocklist_configured: bool,
+        ai_use_confirmed: bool,
+    ) -> ApprovalReadiness: ...
 
 
 def into_kit(post: Post, *, stamp: str) -> Post:

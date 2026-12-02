@@ -6,6 +6,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { keptWords } from '@/features/today/lib/time';
 import type { EngageRequest } from '@/features/today/lib/use-today-sheets';
+import { cn } from '@/lib/cn';
 import { useNow } from '@/lib/use-now';
 import { DESKTOP_QUERY, useMediaQuery } from '@/lib/media';
 
@@ -58,6 +59,8 @@ function WaitingSummary() {
 export interface EngagementPanelProps {
   /** Controlled open state (Today opens it from reminders and the share target). */
   open?: boolean;
+  /** Placement on the page (Today puts it in the column beside the inbox). */
+  className?: string;
   onOpenChange?: (open: boolean) => void;
   /** What opened it: a share (check and save other members' text) or a reply reminder (a post). */
   request?: EngageRequest | null;
@@ -71,7 +74,7 @@ export interface EngagementPanelProps {
  * in component state. Calls `/api/engagement/items` (+ `angles`, `lint`, `finalize`, `dismiss`),
  * `/api/engagement/extract`, `/api/engagement/watchlist` (+ `engaged`), `/api/engagement/records`.
  */
-export function EngagementPanel({ open: openProp, onOpenChange, request = null }: EngagementPanelProps) {
+export function EngagementPanel({ open: openProp, onOpenChange, request = null, className }: EngagementPanelProps) {
   const isDesktop = useMediaQuery(DESKTOP_QUERY);
   const [openState, setOpenState] = useState(false);
   const [tab, setTab] = useState<EngageTab>('reply');
@@ -93,18 +96,18 @@ export function EngagementPanel({ open: openProp, onOpenChange, request = null }
   }
 
   return (
-    <section aria-labelledby="engage" className="mt-16 max-w-measure md:mt-20">
-      <h2 id="engage" className="font-serif text-2xl font-medium text-ink">
+    <section aria-labelledby="engage" className={cn('mt-16 max-w-measure md:mt-20', className)}>
+      <h2 id="engage" className="font-serif text-xl font-medium text-ink">
         Replies and comments
       </h2>
-      <p className="mt-2 text-ink-muted">
+      <p className="mt-2 text-sm text-ink-muted">
         Paste a comment or share a screenshot to get angles for a reply only you could write, then spend 15 minutes
         with your watchlist. Nothing is posted for you.
       </p>
       <WaitingSummary />
       <Button
         variant="secondary"
-        className="mt-6"
+        className="mt-4"
         onClick={() => {
           setOpen(true);
         }}

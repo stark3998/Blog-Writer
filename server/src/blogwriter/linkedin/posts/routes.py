@@ -5,7 +5,8 @@ take ``If-Match``; a stale etag is 412 with ``current``. Any edit of an approved
 (text, title, hashtags, format, pillar, attributions, link exception, slides) moves it back to
 ``draft``: the approval is invalidated and its staging jobs are cancelled. ``generating``,
 ``publishing``, ``posted``, ``kit`` and the other states the transport or a job owns are
-read-only here (409 ``read_only_state``).
+read-only here (409 ``read_only_state``). Confirming a flagged sentence
+(``POST /api/posts/{id}/claims/confirm``) changes no content: an approval stays as it is.
 
 Nothing here publishes: ``POST /api/posts/{id}/publish`` belongs to the transport.
 """
@@ -116,6 +117,8 @@ from blogwriter.linkedin.posts.carousel import (
     spec_with_title,
 )
 from blogwriter.linkedin.posts.checks import (
+    ClaimRefused,
+    confirm_claim,
     failing_checks,
     forbidden_topic_post_findings,
     lint_post_text,
@@ -132,6 +135,7 @@ from blogwriter.linkedin.posts.jobs import GenerateInput
 from blogwriter.linkedin.posts.models import (
     ApproveIn,
     CarouselIn,
+    ClaimConfirmIn,
     LintIn,
     LintOut,
     PostCreated,
@@ -771,6 +775,35 @@ def get_router() -> APIRouter:
     ) -> Versioned[Post]:
         with problems():
             stored = await _approve(services, post_id, body, if_match=if_match)
+        return versioned(stored, response)
+
+    @router.post("/api/posts/{post_id}/claims/confirm")
+    async def confirm_claim_route(
+        post_id: str,
+        body: ClaimConfirmIn,
+        services: ServicesDep,
+        if_match: IfMatch,
+        response: Response,
+    ) -> Versioned[Post]:
+        """The owner confirms that a sentence the claims check flagged is true (their own
+        experience): bound to the SHA-256 of exactly that text in that field, it lets the check
+        pass while that text stays (``checks.claims_resolved``). Only unsupported claims without
+        digits; numbers, sources and attributions are fixed in the text."""
+        with problems():
+            store = services.store
+            stamp = to_iso(services.clock.now())
+            current = await _current(store, post_id, if_match)
+            _editable(current.doc)
+            try:
+                changed = confirm_claim(current.doc, field=body.field, quote=body.quote, now=stamp)
+            except ClaimRefused as exc:
+                raise _problem(exc.status, exc.code, exc.detail) from None
+            stored = (
+                current
+                if changed is current.doc
+                else await replace_doc(store, changed, if_match=if_match)
+            )
+        logger.info("posts_claim_confirmed", extra={"post_id": post_id})
         return versioned(stored, response)
 
     @router.post("/api/posts/{post_id}/unapprove")

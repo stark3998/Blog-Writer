@@ -25,6 +25,14 @@ the content that check read (:func:`lint_content_sha256`, :func:`claims_content_
 :func:`near_duplicate_content_sha256`). Approval needs all three passed and current
 (:func:`failing_checks`). Findings carry an extra ``field`` (``displayText``, ``slides[2]``...)
 so the composer can highlight them.
+
+Owner confirmations: the owner is the only authority on their own experience, so an
+``unsupported-claim`` (a sentence the checker could not map to the material) whose text has no
+digits is overridable: the owner confirms it is true (:func:`confirm_claim`,
+``POST /api/posts/{id}/claims/confirm``), bound to the SHA-256 of exactly that text in that
+field. A derived-claims check whose only blockers are such confirmed sentences, still in the
+post as checked, does not stop approval. Numbers, attributions, sources, the blocklist, AI use
+and an unavailable checker are never the owner's to confirm.
 """
 
 from __future__ import annotations
@@ -55,7 +63,7 @@ from blogwriter.domain.docstore import InvalidStoredDocument, find_docs, read_do
 from blogwriter.domain.jobflow import defer_on_brake
 from blogwriter.domain.planner import WeekPlan, native_avoid_pillar
 from blogwriter.domain.ports import Services, SlopChecker
-from blogwriter.domain.posts import CheckState, Post
+from blogwriter.domain.posts import MAX_CLAIM_CONFIRMATIONS, CheckState, ClaimConfirmation, Post
 from blogwriter.domain.settings import (
     Blocklist,
     CadenceSettings,
@@ -90,13 +98,19 @@ __all__ = [
     "LINT_CHECK",
     "NEAR_DUPLICATE_CHECK",
     "NEAR_DUPLICATE_WINDOW",
+    "UNSUPPORTED_CLAIM",
     "CheckSettings",
     "ClaimCheck",
+    "ClaimRefused",
     "ClaimsOut",
     "NumberToken",
     "PollSpec",
     "check_post",
+    "claim_confirmable",
+    "claim_confirmed",
     "claims_content_sha256",
+    "claims_resolved",
+    "confirm_claim",
     "derived_claims_state",
     "failing_checks",
     "forbidden_topic_post_findings",
@@ -109,6 +123,7 @@ __all__ = [
     "near_duplicate_content_sha256",
     "near_duplicate_state",
     "number_tokens",
+    "numerals",
     "published_texts",
     "store_lint_state",
     "unsupported_numbers",
@@ -116,6 +131,9 @@ __all__ = [
 
 LINT_CHECK: Final = "lint"
 DERIVED_CLAIMS_CHECK: Final = "derived_claims"
+UNSUPPORTED_CLAIM: Final = "unsupported-claim"
+"""The derived-claims finding for a sentence the material does not state: the only finding the
+owner may resolve, by confirming it (:func:`claim_confirmable`), and only without digits."""
 NEAR_DUPLICATE_CHECK: Final = "near_duplicate"
 CHECK_NAMES: Final = (LINT_CHECK, DERIVED_CLAIMS_CHECK, NEAR_DUPLICATE_CHECK)
 NEAR_DUPLICATE_WINDOW: Final = timedelta(days=90)
@@ -251,9 +269,20 @@ def _finding(
     start: int | None = None,
     end: int | None = None,
     ref: str | None = None,
+    overridable: bool = False,
+    quote: str | None = None,
 ) -> Finding:
     return located(
-        Finding(code=code, severity=severity, message=message, start=start, end=end, ref=ref),
+        Finding(
+            code=code,
+            severity=severity,
+            message=message,
+            start=start,
+            end=end,
+            ref=ref,
+            overridable=overridable,
+            quote=quote,
+        ),
         field,
     )
 
@@ -1086,22 +1115,67 @@ def attribution_findings(post: Post) -> list[Finding]:
     return findings
 
 
+_NUMERAL: Final = regex.compile(r"\p{N}")
+
+
+def numerals(text: str) -> bool:
+    """True when ``text`` holds a digit or another numeral (``\\p{N}``): a claim with a number
+    is never the owner's to confirm (numbers match the material exactly or go)."""
+    return _NUMERAL.search(text) is not None
+
+
+def _unsupported(quote: str, field: str | None, start: int | None, end: int | None) -> Finding:
+    """An ``unsupported-claim``: overridable (the owner may confirm it) when the checker's quote
+    is in the post exactly and has no digits."""
+    if start is None:
+        message = (
+            "This claim does not match the material, and the checker's quote is not in the "
+            "post exactly. Edit the text, or run the checks again."
+        )
+    elif numerals(quote):
+        message = (
+            "This claim has a number the material does not state. Add it to the story or "
+            "the article, or remove it."
+        )
+    else:
+        message = (
+            "This is not in the story, POV, article or brief the post came from. Edit it, or "
+            "confirm it is true if you did or saw this yourself."
+        )
+    return _finding(
+        UNSUPPORTED_CLAIM,
+        message,
+        field=field,
+        start=start,
+        end=end,
+        overridable=start is not None and bool(quote.strip()) and not numerals(quote),
+        quote=quote,
+    )
+
+
 def _claim_findings(post: Post, out: ClaimsOut, sources: Sources) -> list[Finding]:
+    """The findings of the checker's answer ``out``, located in the published texts.
+
+    The checker read the texts with ``<`` and ``>`` swapped for look-alikes (:func:`neutral`,
+    one character for one, so offsets agree) and quotes what it read: its quote is found in the
+    texts as it saw them, and a located finding carries the post's own text at that span (what
+    :func:`claim_confirmable` compares and the owner confirms).
+    """
     texts = published_texts(post)
+    shown = [(field, neutral(text)) for field, text in texts]
+    raw = dict(texts)
     attributed = {a.citation_id for a in post.attributions if a.citation_id is not None}
     findings: list[Finding] = []
     for claim in out.claims:
-        field, start, end = _locate(claim.quote, texts)
+        field, start, end = _locate(neutral(claim.quote), shown)
+        # The post's own text where the checker's quote is (its quote when it is not there).
+        quote = (
+            raw[field][start:end]
+            if field is not None and start is not None and end is not None
+            else claim.quote
+        )
         if not claim.supported:
-            findings.append(
-                _finding(
-                    "unsupported-claim",
-                    "This claim does not match the article, brief or a story entry exactly.",
-                    field=field,
-                    start=start,
-                    end=end,
-                )
-            )
+            findings.append(_unsupported(quote, field, start, end))
             continue
         if not claim.research:
             continue
@@ -1114,6 +1188,7 @@ def _claim_findings(post: Post, out: ClaimsOut, sources: Sources) -> list[Findin
                     field=field,
                     start=start,
                     end=end,
+                    quote=quote,
                 )
             )
         elif citation_id not in attributed:
@@ -1125,9 +1200,134 @@ def _claim_findings(post: Post, out: ClaimsOut, sources: Sources) -> list[Findin
                     start=start,
                     end=end,
                     ref=citation_id,
+                    quote=quote,
                 )
             )
     return findings
+
+
+# --------------------------------------------------------------------------------------------
+# Owner confirmations of unsupported claims
+# --------------------------------------------------------------------------------------------
+
+
+def _span_text(texts: Mapping[str, str], finding: Finding) -> str | None:
+    """The text a located finding covers in the post as it is now (``None``: not located, or
+    the span does not fit its field)."""
+    field, start, end = finding.field, finding.start, finding.end
+    if field is None or start is None or end is None:
+        return None
+    text = texts.get(field)
+    if text is None or start >= end or end > len(text):
+        return None
+    return text[start:end]
+
+
+def claim_confirmable(finding: Finding, texts: Mapping[str, str]) -> str | None:
+    """The sentence the owner may confirm for ``finding`` (``None``: nothing to confirm).
+
+    Only a blocking ``unsupported-claim`` located in a published text (``texts``: field ->
+    text, :func:`published_texts`) whose text there has no digits and, when the finding carries
+    its quote, is still exactly that quote. Decided from the text, so results stored before
+    findings carried ``overridable`` for claims qualify too. Numbers, attributions, sources,
+    the blocklist, AI use and an unavailable checker never do.
+    """
+    if finding.code != UNSUPPORTED_CLAIM or finding.severity != "block":
+        return None
+    quote = _span_text(texts, finding)
+    if quote is None or not quote.strip() or numerals(quote):
+        return None
+    if finding.quote is not None and finding.quote != quote:
+        return None
+    return quote
+
+
+def claim_confirmed(post: Post, field: str, quote: str) -> bool:
+    """The owner confirmed exactly ``quote`` in ``field`` (SHA-256 of the UTF-8 text)."""
+    digest = sha256_hex(quote)
+    return any(
+        confirmation.field == field and confirmation.quote_sha256 == digest
+        for confirmation in post.claim_confirmations
+    )
+
+
+def claims_resolved(post: Post, state: CheckState) -> bool:
+    """Every blocker of the failed derived-claims ``state`` is an unsupported claim the owner
+    confirmed, and its text is still in the post exactly as the check read it. The caller
+    checks that ``state`` is about the current content (:func:`claims_content_sha256`).
+
+    A cut result (``truncated``) whose stored findings are all blockers may have cut a blocker
+    the owner never saw: it does not resolve.
+    """
+    findings = state.findings
+    blockers = blocking(findings)
+    if not blockers or (state.truncated and len(blockers) == len(findings)):
+        return False
+    texts = dict(published_texts(post))
+    for finding in blockers:
+        quote = claim_confirmable(finding, texts)
+        field = finding.field
+        if quote is None or field is None or not claim_confirmed(post, field, quote):
+            return False
+    return True
+
+
+class ClaimRefused(ValueError):
+    """The owner cannot confirm that sentence. ``code``: ``claims_check_stale`` (409: the claims
+    were not checked on the current content), ``claim_not_flagged`` (422: the current check did
+    not flag that exact text in that field) or ``claim_not_confirmable`` (422: it has a number,
+    which only an edit of the text or the material clears). ``detail`` is owner-facing text
+    without content."""
+
+    def __init__(self, code: str, status: int, detail: str) -> None:
+        super().__init__(code)
+        self.code = code
+        self.status = status
+        self.detail = detail
+
+
+def confirm_claim(post: Post, *, field: str, quote: str, now: str) -> Post:
+    """``post`` with the owner's confirmation that ``quote`` (exactly as it is in ``field``) is
+    true, bound to its SHA-256 and time-stamped ``now``. Confirming a confirmed sentence returns
+    ``post`` itself. Raises :class:`ClaimRefused` unless the current derived-claims check
+    flagged that text there as a confirmable unsupported claim (:func:`claim_confirmable`).
+
+    Only ``claimConfirmations`` and ``updatedAt`` change: not the approval hash, and not the
+    claims content hash, so the check stays current and the owner approves after confirming.
+    """
+    state = post.derived_claims
+    if state is None or state.content_sha256 != claims_content_sha256(post):
+        raise ClaimRefused(
+            "claims_check_stale",
+            409,
+            "Run the checks first: the claims were not checked on the current text.",
+        )
+    texts = dict(published_texts(post))
+    flagged = [
+        finding
+        for finding in blocking(state.findings)
+        if finding.code == UNSUPPORTED_CLAIM
+        and finding.field == field
+        and _span_text(texts, finding) == quote
+    ]
+    if not flagged:
+        raise ClaimRefused(
+            "claim_not_flagged",
+            422,
+            "The claims check did not flag that sentence there. Run the checks again.",
+        )
+    if all(claim_confirmable(finding, texts) is None for finding in flagged):
+        raise ClaimRefused(
+            "claim_not_confirmable",
+            422,
+            "A sentence with a number cannot be confirmed: add the number to the story, or "
+            "remove it.",
+        )
+    if claim_confirmed(post, field, quote):
+        return post
+    confirmation = ClaimConfirmation(field=field, quote_sha256=sha256_hex(quote), confirmed_at=now)
+    kept = [*post.claim_confirmations, confirmation][-MAX_CLAIM_CONFIRMATIONS:]
+    return post.model_copy(update={"claim_confirmations": kept, "updated_at": now})
 
 
 def _fact_check_request(post: Post, sources: Sources) -> Request:
@@ -1258,7 +1458,9 @@ async def check_post(services: Services, post: Post, *, origin: Origin, job_id: 
 
 def failing_checks(post: Post) -> list[str]:
     """The checks that stop approval: missing, stale (the content changed since they ran) or
-    failed. Empty: every check passed on exactly the current content."""
+    failed. A current derived-claims check whose only blockers are unsupported claims the owner
+    confirmed (:func:`claims_resolved`) does not stop it. Empty: every check passed (or was
+    resolved) on exactly the current content."""
     expected = {
         LINT_CHECK: (post.lint, lint_content_sha256(post)),
         DERIVED_CLAIMS_CHECK: (post.derived_claims, claims_content_sha256(post)),
@@ -1267,5 +1469,10 @@ def failing_checks(post: Post) -> list[str]:
     return [
         name
         for name, (state, sha) in expected.items()
-        if state is None or state.content_sha256 != sha or not state.passed
+        if state is None or state.content_sha256 != sha or not _passed(post, name, state)
     ]
+
+
+def _passed(post: Post, name: str, state: CheckState) -> bool:
+    """A current check passed, or (derived claims) its blockers are all confirmed by the owner."""
+    return state.passed or (name == DERIVED_CLAIMS_CHECK and claims_resolved(post, state))

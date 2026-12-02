@@ -44,10 +44,11 @@ function where(finding: Finding): string | undefined {
 
 function summary(blocking: number, others: number, checking: boolean): string {
   if (checking && blocking === 0 && others === 0) return 'Checking the text…';
+  // The lint speaks for itself only: the claims and duplicate checks say their own part below.
   const lead =
     blocking === 0
-      ? 'Nothing blocks approval.'
-      : `${String(blocking)} ${blocking === 1 ? 'problem blocks' : 'problems block'} approval.`;
+      ? 'The lint found nothing that blocks approval.'
+      : `The lint found ${String(blocking)} ${blocking === 1 ? 'problem that blocks' : 'problems that block'} approval.`;
   const rest = others === 0 ? '' : ` ${String(others)} more worth a look.`;
   return `${lead}${rest}${checking ? ' Checking your latest changes…' : ''}`;
 }

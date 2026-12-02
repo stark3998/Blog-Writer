@@ -22,7 +22,7 @@ from blogwriter.domain.base import (
     Timestamp,
     ZoneName,
 )
-from blogwriter.domain.common import Finding, MediaRef
+from blogwriter.domain.common import MAX_FINDING_FIELD, MAX_FINDING_QUOTE, Finding, MediaRef
 from blogwriter.domain.hashing import approval_hash
 from blogwriter.domain.posts import (
     Approval,
@@ -41,6 +41,7 @@ __all__ = [
     "ApproveIn",
     "AttributionIn",
     "CarouselIn",
+    "ClaimConfirmIn",
     "LinkExceptionIn",
     "LintIn",
     "LintOut",
@@ -159,6 +160,16 @@ class RegenerateIn(ApiModel):
 
 class ApproveIn(ApiModel):
     slot: SlotIn | None = None
+
+
+class ClaimConfirmIn(ApiModel):
+    """``POST /api/posts/{id}/claims/confirm``: the owner confirms that a sentence the claims
+    check flagged (an ``unsupported-claim`` without digits) is true. ``quote`` is that sentence
+    exactly as it is in the published ``field`` (the finding's ``quote``, or its ``start`` to
+    ``end`` of that field's text)."""
+
+    field: str = Field(default="displayText", min_length=1, max_length=MAX_FINDING_FIELD)
+    quote: str = Field(min_length=1, max_length=MAX_FINDING_QUOTE)
 
 
 class PostRow(DomainModel):

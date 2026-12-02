@@ -42,10 +42,11 @@ describe('desktop layout', () => {
     expect(screen.queryByRole('banner')).not.toBeInTheDocument();
   });
 
-  it('shows the owner time budget on Today', async () => {
-    renderApp('/today');
+  it('shows the owner time budget on Today, behind its heading’s button', async () => {
+    const { user } = renderApp('/today');
     await findPageHeading('Today');
     expect(screen.getByRole('heading', { level: 2, name: 'Your week' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Where your time goes' }));
     for (const term of ['Sunday', 'Mid-week', 'Each post slot', 'Daily']) {
       expect(screen.getByText(term)).toBeInTheDocument();
     }

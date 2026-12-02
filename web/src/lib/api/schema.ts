@@ -2548,6 +2548,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/posts/{post_id}/claims/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Claim Route
+         * @description The owner confirms that a sentence the claims check flagged is true (their own
+         *     experience): bound to the SHA-256 of exactly that text in that field, it lets the check
+         *     pass while that text stays (``checks.claims_resolved``). Only unsupported claims without
+         *     digits; numbers, sources and attributions are fixed in the text.
+         */
+        post: operations["confirm_claim_route_api_posts__post_id__claims_confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/posts/{post_id}/unapprove": {
         parameters: {
             query?: never;
@@ -3554,12 +3577,16 @@ export interface components {
             sha256: components["schemas"]["Sha256Hex"];
             approvedAt: components["schemas"]["Timestamp"];
         } & Record<string, unknown>;
+        /** @enum {string} */
+        ApprovalFix: "settings" | "edit" | "run_checks" | "slot";
         /** ApprovalOut */
         ApprovalOut: {
             article: components["schemas"]["Versioned_Article_"];
             /** Jobid */
             jobId: string;
         };
+        /** @enum {string} */
+        ApprovalState: "ready" | "needs_confirmation" | "blocked" | "slot_passed" | "checks_stale" | "needs_render" | "needs_article";
         /** ApproveOut */
         ApproveOut: {
             plan: components["schemas"]["Versioned_WeekPlan_"];
@@ -4531,6 +4558,37 @@ export interface components {
         } & Record<string, unknown>;
         CitationId: string;
         /**
+         * ClaimConfirmIn
+         * @description ``POST /api/posts/{id}/claims/confirm``: the owner confirms that a sentence the claims
+         *     check flagged (an ``unsupported-claim`` without digits) is true. ``quote`` is that sentence
+         *     exactly as it is in the published ``field`` (the finding's ``quote``, or its ``start`` to
+         *     ``end`` of that field's text).
+         */
+        ClaimConfirmIn: {
+            /**
+             * Field
+             * @default displayText
+             */
+            field: string;
+            /** Quote */
+            quote: string;
+        };
+        /**
+         * ClaimConfirmation
+         * @description The owner confirmed that a sentence the derived-claims check could not match to the
+         *     material is true: their own experience, which only they can vouch for.
+         *
+         *     Bound to the SHA-256 of exactly that text (``quote_sha256``, UTF-8) in that published field
+         *     (``displayText``, ``slides[2]``...): it counts only while that exact text is still in that
+         *     field, so any edit of the sentence voids it. Never the sentence itself.
+         */
+        ClaimConfirmation: {
+            /** Field */
+            field: string;
+            quoteSha256: components["schemas"]["Sha256Hex"];
+            confirmedAt: components["schemas"]["Timestamp"];
+        } & Record<string, unknown>;
+        /**
          * ClassifierCheck
          * @description The confidentiality classifier's verdict on a story, POV entry or exemplar.
          *
@@ -5022,7 +5080,10 @@ export interface components {
          *     is owner-facing and must not quote confidential matches (say "matches a blocklisted name",
          *     never the name). ``ref`` points at a related document part (a citation id, a story id, a
          *     similar post id). ``overridable`` findings may be overridden by the owner with a recorded
-         *     reason (manual publish only).
+         *     reason (manual publish only); a post's unsupported claim without digits is overridable by
+         *     the owner's confirmation that it is true (``Post.claim_confirmations``). ``quote`` is the
+         *     exact text of the document the finding is about (the post sentence the claims check could
+         *     not match), left out when unset; it is never a confidential match.
          */
         Finding: {
             code: components["schemas"]["Code"];
@@ -5042,6 +5103,8 @@ export interface components {
             overridable: boolean;
             /** Field */
             field?: string | null;
+            /** Quote */
+            quote?: string | null;
         } & Record<string, unknown>;
         /** FindingEdit */
         FindingEdit: {
@@ -5179,6 +5242,8 @@ export interface components {
          * @enum {string}
          */
         GateVerdict: "pass" | "warn" | "fail" | "skipped" | "error";
+        /** @enum {string} */
+        GatesState: "passed" | "failing" | "stale" | "not_run";
         /** GatesSummary */
         GatesSummary: {
             /** Stale */
@@ -5655,6 +5720,8 @@ export interface components {
             /** Purpose */
             purpose?: string | null;
         } & Record<string, unknown>;
+        /** @enum {string} */
+        InterviewState: "pending" | "expired";
         /**
          * InterviewStatus
          * @enum {string}
@@ -6685,6 +6752,8 @@ export interface components {
             lint?: components["schemas"]["CheckState"] | null;
             derivedClaims?: components["schemas"]["CheckState"] | null;
             nearDuplicate?: components["schemas"]["CheckState"] | null;
+            /** Claimconfirmations */
+            claimConfirmations?: components["schemas"]["ClaimConfirmation"][];
             approval?: components["schemas"]["Approval"] | null;
             staging?: components["schemas"]["StagingState"] | null;
             intent?: components["schemas"]["PublishIntent"] | null;
@@ -8245,7 +8314,79 @@ export interface components {
             /** Items */
             items: components["schemas"]["TodayItem"][];
         };
-        /** TodayItem */
+        /**
+         * TodayApproval
+         * @description What stands between a draft post and its approval (``domain.posts.ApprovalReadiness``):
+         *     the one next step, how many sentences wait for the owner's confirmation, what blocks it
+         *     (short phrases, no content, what clears them first leading) and ``fix``, what clears the
+         *     blockers first (``settings``, ``edit``, ``run_checks``, ``slot``; left out without
+         *     blockers).
+         */
+        TodayApproval: {
+            state: components["schemas"]["ApprovalState"];
+            /**
+             * Toconfirm
+             * @default 0
+             */
+            toConfirm: number;
+            /** Blockers */
+            blockers?: string[];
+            fix?: components["schemas"]["ApprovalFix"] | null;
+        };
+        /**
+         * TodayArticle
+         * @description The article an item is about (reviews, the veto window, an article that needs the owner).
+         */
+        TodayArticle: {
+            /** Title */
+            title?: string | null;
+            /** Pillar */
+            pillar?: string | null;
+            /** Pillarname */
+            pillarName?: string | null;
+            /** Format */
+            format?: string | null;
+            /** Formatname */
+            formatName?: string | null;
+            /**
+             * Wordcount
+             * @default 0
+             */
+            wordCount: number;
+            status: components["schemas"]["ArticleStatus"];
+            /** Since */
+            since: string;
+            /** Lasterror */
+            lastError?: string | null;
+            gates: components["schemas"]["TodayGates"];
+        };
+        /**
+         * TodayGates
+         * @description The article's gate report on its current text: every gate cleared (``passed``), some not
+         *     (``failing``: which), a report for an older version (``stale``) or none (``not_run``).
+         */
+        TodayGates: {
+            state: components["schemas"]["GatesState"];
+            /** Failing */
+            failing?: components["schemas"]["GateName"][];
+        };
+        /**
+         * TodayInterview
+         * @description The interview an item is about; its due time is the item's ``dueAt``.
+         */
+        TodayInterview: {
+            /** Title */
+            title?: string | null;
+            /** Questions */
+            questions: number;
+            /** @default pending */
+            status: components["schemas"]["InterviewState"];
+        };
+        /**
+         * TodayItem
+         * @description One thing that waits on the owner. ``post``, ``article``, ``interview`` and ``plan`` say
+         *     what it is about (left out when they do not apply).
+         */
         TodayItem: {
             /** Id */
             id: string;
@@ -8259,9 +8400,41 @@ export interface components {
             /** @default normal */
             priority: components["schemas"]["Priority"];
             refs?: components["schemas"]["TodayRefs"];
+            post?: components["schemas"]["TodayPost"] | null;
+            article?: components["schemas"]["TodayArticle"] | null;
+            interview?: components["schemas"]["TodayInterview"] | null;
+            plan?: components["schemas"]["TodayPlan"] | null;
         };
         /** @enum {string} */
         TodayKind: "approve_plan" | "answer_interview" | "review_article" | "veto_window" | "approve_post" | "take_needed" | "publish_post" | "kit_confirm" | "schedule_kit" | "missed_slot" | "reply" | "snapshot" | "needs_attention" | "schedule_confirm" | "reconnect_linkedin" | "owner_input" | "restore_drill";
+        /**
+         * TodayPlan
+         * @description The proposed plan an item is about.
+         */
+        TodayPlan: {
+            /** Weekstart */
+            weekStart: string;
+            /** Posts */
+            posts: number;
+            /** Flagship */
+            flagship?: string | null;
+        };
+        /**
+         * TodayPost
+         * @description The post an item is about (approvals, go-live, missed slots, reminders).
+         */
+        TodayPost: {
+            /** Hook */
+            hook?: string | null;
+            /** Pillar */
+            pillar: string;
+            /** Pillarname */
+            pillarName?: string | null;
+            format: components["schemas"]["PostFormat"];
+            lane: components["schemas"]["Lane"];
+            slot?: components["schemas"]["TodaySlot"] | null;
+            approval?: components["schemas"]["TodayApproval"] | null;
+        };
         /**
          * TodayRefs
          * @description Ids the web needs to act on an item (only the relevant ones are set).
@@ -8283,6 +8456,13 @@ export interface components {
             ideaId?: string | null;
             /** Weekstart */
             weekStart?: string | null;
+        };
+        /** TodaySlot */
+        TodaySlot: {
+            /** Utc */
+            utc: string;
+            /** Label */
+            label: string;
         };
         /** TodayWeek */
         TodayWeek: {
@@ -13667,6 +13847,39 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": components["schemas"]["blogwriter__linkedin__posts__models__ApproveIn"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: Record<string, unknown>;
+                content: {
+                    "application/json": components["schemas"]["Versioned_Post_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: Record<string, unknown>;
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_claim_route_api_posts__post_id__claims_confirm_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-Match"?: string | null;
+            };
+            path: {
+                post_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClaimConfirmIn"];
             };
         };
         responses: {

@@ -107,6 +107,23 @@ async def test_one_click_post_with_reply_reminders(caplog: pytest.LogCaptureFixt
             assert "http" not in post.display_text
             assert post.go_live_mode == "one_click"  # LinkedIn is connected
 
+        # Today says what each draft needs next (the wiring passes the posts readiness check):
+        # the card is rendered at approval, the text post is ready.
+        today = await system.ok("GET", "/api/today")
+        listed = today["items"]
+        assert isinstance(listed, list)
+        drafts: dict[str, JsonValue] = {
+            str(dig(item, "refs", "postId")): item
+            for item in listed
+            if dig(item, "kind") == "approve_post"
+        }
+        assert dig(drafts[card_id], "post", "approval", "state") == "needs_render"
+        assert dig(drafts[kit_id], "post", "approval", "state") == "ready"
+        assert dig(drafts[kit_id], "post", "lane") == "derivative"
+        assert dig(drafts[kit_id], "href") == (
+            f"/studio/{published.article_id}/posts?post={kit_id}&focus=approval"
+        )
+
         # Approved for Tuesday 10:00: bound to the SHA of text and media, slot jobs queued.
         sha = await approve_for_slot(system, card_id)
         approved = await post_of(system, card_id)

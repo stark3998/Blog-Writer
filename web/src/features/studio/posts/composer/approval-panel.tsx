@@ -1,4 +1,4 @@
-import { CalendarClock, CircleCheck, Rocket, Undo2 } from 'lucide-react';
+import { CalendarClock, CircleCheck, Images, ListChecks, Rocket, Settings2, Undo2 } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router';
 
@@ -10,10 +10,12 @@ import { isProblem, problemMessage } from '@/lib/api/problems';
 import { ApiError } from '@/lib/api/errors';
 import { useApiMutation } from '@/lib/query/api-query';
 import { queryKeys } from '@/lib/query/keys';
+import { useNow } from '@/lib/use-now';
 
 import { ApprovalHash } from '../components/approval-hash';
 import { CHECK_LABELS } from '../model/labels';
 import { canMove, type Machines } from '../model/machines';
+import { POLICY_PATH, type ApprovalReason, type ReasonAction } from '../model/reasons';
 import { formatMoment, formatSlot } from '../model/time';
 import { goLivePath, isApproved, type CheckName, type Post } from '../model/types';
 
@@ -23,8 +25,16 @@ export interface ApprovalPanelProps {
   machines: Machines | undefined;
   /** The planner's zone, for the slot inputs. */
   timeZone: string | undefined;
-  /** Why approval cannot be asked for now (unsaved edits, blocking lint), in words. */
-  blockedBy: readonly string[];
+  /**
+   * Why approval cannot be asked for now (unsaved edits, blocking lint, sentences to confirm,
+   * failed checks, a setting), one concrete sentence each with the control that clears it. A
+   * slot that has passed is added here.
+   */
+  blockedBy: readonly ApprovalReason[];
+  /** Worth knowing before approving, without blocking it (the approve route checks it again). */
+  notes?: readonly string[];
+  /** The checks are running: "Run the checks" waits. */
+  checksBusy?: boolean;
   /** Checks the last refusal named; the checks panel marks them. */
   onFailingChecks: (failing: readonly string[]) => void;
   onRunChecks: () => void;
@@ -59,6 +69,58 @@ function checkName(name: string): string {
 
 const SLOT_CODES = ['slot_conflict', 'slot_in_past', 'slot_after_expiry', 'invalid_slot'] as const;
 
+function slotPassedAt(post: Post, now: number): boolean {
+  return post.slot !== null && post.slot !== undefined && Date.parse(post.slot.utc) <= now;
+}
+
+/** A time-sensitive post whose slot comes after it expires (`slot_after_expiry` on approving). */
+function expiresBeforeSlot(post: Post): boolean {
+  if (!post.timeSensitive || !post.expiresAt || !post.slot) return false;
+  return Date.parse(post.slot.utc) > Date.parse(post.expiresAt);
+}
+
+const SLOT_PASSED: ApprovalReason = { text: 'The slot has passed: pick a later time.' };
+const EXPIRES_FIRST: ApprovalReason = { text: 'It expires before its slot: pick an earlier time.' };
+
+/** The controls beside the reasons: each once, at the first reason that needs it. */
+function ReasonControl({
+  action,
+  checksBusy,
+  onRunChecks,
+  onRender,
+}: {
+  action: ReasonAction;
+  checksBusy: boolean;
+  onRunChecks: () => void;
+  onRender?: () => void;
+}) {
+  switch (action) {
+    case 'settings':
+      return (
+        <Button asChild size="sm" variant="secondary">
+          <Link to={POLICY_PATH}>
+            <Settings2 aria-hidden="true" />
+            Open Blocklist & policy
+          </Link>
+        </Button>
+      );
+    case 'run_checks':
+      return (
+        <Button size="sm" variant="secondary" disabled={checksBusy} onClick={onRunChecks}>
+          <ListChecks aria-hidden="true" />
+          {checksBusy ? 'Running the checks…' : 'Run the checks'}
+        </Button>
+      );
+    case 'render':
+      return onRender ? (
+        <Button size="sm" variant="secondary" onClick={onRender}>
+          <Images aria-hidden="true" />
+          Render the slides
+        </Button>
+      ) : null;
+  }
+}
+
 /**
  * Approval (`POST /api/posts/{id}/approve`), bound to the SHA-256 of the text and media: any
  * later edit clears it. With a slot, the post is staged an hour before and waits for your tap on
@@ -70,6 +132,8 @@ export function ApprovalPanel({
   machines,
   timeZone,
   blockedBy,
+  notes = [],
+  checksBusy = false,
   onFailingChecks,
   onRunChecks,
   onRender,
@@ -77,9 +141,14 @@ export function ApprovalPanel({
 }: ApprovalPanelProps) {
   const postId = post.id;
   const detail = queryKeys.posts.detail(postId);
-  const [slotOpen, setSlotOpen] = useState(false);
+  // A slot that passed, or one after the post expires, opens the date and time at once: picking
+  // another is the next step (Today's "Pick a new time" and "Pick an earlier time" land here).
+  const [slotOpen, setSlotOpen] = useState(
+    () => post.status === 'draft' && (slotPassedAt(post, Date.now()) || expiresBeforeSlot(post)),
+  );
   const [localDate, setLocalDate] = useState(post.slot?.localDate ?? '');
   const [localTime, setLocalTime] = useState(post.slot?.localTime ?? '');
+  const now = useNow();
   // After approving or withdrawing, the button that was pressed is gone: focus goes to what
   // comes next (Open go-live, or Approve again).
   const ids = useId();
@@ -126,6 +195,8 @@ export function ApprovalPanel({
   const slotError = SLOT_CODES.some((code) => isProblem(error, code)) ? problemMessage(error) : undefined;
   const slotChanged =
     slotOpen && localDate !== '' && localTime !== '' && (localDate !== post.slot?.localDate || localTime !== post.slot.localTime);
+  // A slot in the past is refused (`slot_in_past`): say so before the tap, until another is picked.
+  const slotPassed = slotPassedAt(post, now);
 
   function sendApprove() {
     approve.mutate({
@@ -193,7 +264,18 @@ export function ApprovalPanel({
     );
   }
 
-  const blocked = blockedBy.length > 0;
+  // Another slot answers both: the approve route checks it again.
+  const slotReasons = slotChanged ? [] : [...(slotPassed ? [SLOT_PASSED] : []), ...(expiresBeforeSlot(post) ? [EXPIRES_FIRST] : [])];
+  const reasons = [...blockedBy, ...slotReasons];
+  const blocked = reasons.length > 0;
+  // Each control once, beside the first reason it clears.
+  const shown = new Set<ReasonAction>();
+  const controlsOf = (reason: ApprovalReason): ReasonAction[] =>
+    (reason.actions ?? []).filter((action) => {
+      if (shown.has(action) || (action === 'render' && !onRender)) return false;
+      shown.add(action);
+      return true;
+    });
 
   return (
     <div className="grid gap-4">
@@ -204,7 +286,9 @@ export function ApprovalPanel({
       <div className="grid gap-2">
         <p className="flex items-start gap-2 text-sm text-ink">
           <CalendarClock aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-ink-subtle" />
-          {post.slot ? `Slot: ${formatSlot(post.slot)}.` : 'No slot yet: approve without one, or pick one.'}
+          {post.slot
+            ? `Slot: ${formatSlot(post.slot)}${slotPassed ? ' (passed)' : ''}.`
+            : 'No slot yet: approve without one, or pick one.'}
         </p>
         {slotOpen ? (
           <div className="grid gap-3 sm:grid-cols-2">
@@ -236,7 +320,7 @@ export function ApprovalPanel({
                 setSlotOpen(true);
               }}
             >
-              {post.slot ? 'Change the slot' : 'Pick a slot'}
+              {post.slot ? (slotPassed ? 'Pick a later slot' : 'Change the slot') : 'Pick a slot'}
             </Button>
           </div>
         )}
@@ -245,9 +329,34 @@ export function ApprovalPanel({
       {error ? <ApproveError error={error} onRunChecks={onRunChecks} onRender={onRender} slotShown={slotOpen} /> : null}
 
       {blocked ? (
-        <ul className="grid gap-1 text-sm text-ink-muted" aria-label="Before you can approve">
-          {blockedBy.map((reason) => (
-            <li key={reason}>{reason}</li>
+        <ul className="grid gap-2 text-sm text-ink-muted" aria-label="Before you can approve">
+          {reasons.map((reason) => {
+            const controls = controlsOf(reason);
+            return (
+              <li key={reason.text} className="grid justify-items-start gap-1.5">
+                <span>{reason.text}</span>
+                {controls.length > 0 ? (
+                  <span className="flex flex-wrap gap-2">
+                    {controls.map((action) => (
+                      <ReasonControl
+                        key={action}
+                        action={action}
+                        checksBusy={checksBusy}
+                        onRunChecks={onRunChecks}
+                        onRender={onRender}
+                      />
+                    ))}
+                  </span>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+      {notes.length > 0 ? (
+        <ul className="grid gap-1 text-sm text-ink-muted" aria-label="Worth knowing">
+          {notes.map((note) => (
+            <li key={note}>{note}</li>
           ))}
         </ul>
       ) : null}

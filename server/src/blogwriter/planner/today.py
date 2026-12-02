@@ -6,6 +6,22 @@ reminder...). Only ``reply``, ``snapshot`` and ``kit_confirm`` come from stored 
 ids are stable (``<kind>:<document id>``), titles are at most 80 characters, links are
 same-origin paths, and items are sorted by priority, then due time.
 
+Each item also says what it is about, so the owner can tell items apart without opening them:
+the post (its hook, pillar, format, lane and slot), the article (title, pillar, format, word
+count, status and since when, and its gates on the current text), the interview (the piece it
+belongs to, its open questions and whether it is still pending or expired) or the plan (its posts
+and flagship). A draft post carries its
+approval readiness (``post.approval``): the one next step (``ready``, ``needs_confirmation``,
+``blocked``, ``slot_passed``, ``checks_stale``, ``needs_render``, ``needs_article``) and, when it
+is blocked, what clears that first (``fix``) from :class:`~blogwriter.domain.posts.ReadinessCheck`,
+which the posts package implements and the wiring passes in (the planner may not import the posts
+package); its link opens the part of the post that step needs (``&focus=``), the article first,
+or Settings > Policy when only a setting clears it.
+
+Owner inputs are setup items (low priority, titled as what to do). The two every draft waits on,
+the blocklist and the employer AI-use policy, rise to high priority while there are drafts, and
+say so.
+
 Reads are summaries over bounded queries; a document that cannot be read is skipped (Today is
 informational: the actions it links to re-check everything).
 """
@@ -14,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Final
 
@@ -27,8 +44,15 @@ from blogwriter.domain.base import parse_iso, to_iso
 from blogwriter.domain.docstore import InvalidStoredDocument, find_docs, read_doc, read_singleton
 from blogwriter.domain.golive import GONE_POSTS, slot_post_gone
 from blogwriter.domain.planner import Reminder, WeekPlan
-from blogwriter.domain.posts import Post
-from blogwriter.domain.settings import LinkedInConnection
+from blogwriter.domain.posts import (
+    ApprovalFix,
+    ApprovalReadiness,
+    ApprovalState,
+    Post,
+    ReadinessCheck,
+    Slot,
+)
+from blogwriter.domain.settings import Blocklist, EmployerPolicy, LinkedInConnection
 from blogwriter.domain.slots import weekly_slot
 from blogwriter.domain.states import (
     ArticleStatus,
@@ -40,20 +64,28 @@ from blogwriter.domain.states import (
     ReminderStatus,
 )
 from blogwriter.domain.stories import Interview
-from blogwriter.domain.weeks import add_days, plan_id
+from blogwriter.domain.weeks import add_days, local_date_time, plan_id, weekday_of
 from blogwriter.jobs.models import Job
 from blogwriter.jobs.scheduler import ScheduleItem
 from blogwriter.kb import owner_inputs
 from blogwriter.planner.links import article_href, plan_href, post_href
 from blogwriter.planner.missed import missed_offer
 from blogwriter.planner.models import (
+    MAX_TODAY_HOOK,
     MAX_TODAY_TITLE,
     PRIORITY_RANK,
     Priority,
     Today,
+    TodayApproval,
+    TodayArticle,
+    TodayGates,
+    TodayInterview,
     TodayItem,
     TodayKind,
+    TodayPlan,
+    TodayPost,
     TodayRefs,
+    TodaySlot,
     TodayWeek,
 )
 from blogwriter.planner.plan import PlanRules, clean_title, slot_refs
@@ -76,6 +108,50 @@ _LANE_LABELS: Final = {
     "repurpose": "repurposed",
 }
 _KIT_HANDLED: Final = frozenset({KitState.NATIVELY_SCHEDULED, KitState.POSTED})
+_FOCUS: Final[Mapping[ApprovalState, str]] = {
+    "ready": "approval",
+    "slot_passed": "approval",
+    "needs_confirmation": "claims",
+    "blocked": "checks",
+    "checks_stale": "checks",
+    "needs_render": "slides",
+}
+"""The part of the post composer each approval step opens (``?focus=``): the sentences to
+confirm (``claims``), the checks, the slides or the approval (``blocked`` by what clears it first:
+``_BLOCKED_FOCUS``)."""
+_BLOCKED_FOCUS: Final[Mapping[ApprovalFix, str]] = {"slot": "approval"}
+"""A post blocked only by its slot opens the approval (an edit or a new run: the checks)."""
+_POLICY_HREF: Final = "/settings/policy"
+"""Settings > Policy: the blocklist and the employer AI-use policy."""
+_INPUT_TITLES: Final[Mapping[str, str]] = {
+    "linkedin_samples": "Add past LinkedIn posts you wrote by hand",
+    "stories_approved": "Approve stories for the writer to draw on",
+    "povs_per_pillar": "Approve POVs for each pillar",
+    "blocklist": "Save your blocklist of client and internal project names",
+    "employer_policy": "Save your employer's social media policy and disclaimer",
+    "ai_use_confirmed": "Confirm the employer AI-use policy",
+    "brand_kit": "Finish the brand kit for carousels and images",
+    "linkedin_connected": "Connect LinkedIn",
+    "watchlist": "Add niche voices to your watchlist",
+    "eval_labels": "Label the eval topics",
+}
+"""Owner inputs on Today, as what to do (the checklist in Settings > Policy names them as done
+states, ``kb.inputs``); an unknown code keeps its checklist label."""
+_MAX_FLAGSHIP: Final = 150
+_MONTHS: Final = (
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+)
 
 
 def _title(prefix: str, name: str | None = None) -> str:
@@ -92,6 +168,10 @@ def _item(
     priority: Priority = "normal",
     due_at: str | None = None,
     refs: TodayRefs | None = None,
+    post: TodayPost | None = None,
+    article: TodayArticle | None = None,
+    interview: TodayInterview | None = None,
+    plan: TodayPlan | None = None,
 ) -> TodayItem:
     return TodayItem(
         id=f"{kind}:{doc_id}",
@@ -101,6 +181,97 @@ def _item(
         due_at=due_at,
         priority=priority,
         refs=refs or TodayRefs(),
+        post=post,
+        article=article,
+        interview=interview,
+        plan=plan,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Names:
+    """What item contexts read from the settings: the zone of slot labels, pillar and format
+    pack names by id."""
+
+    zone: str
+    pillars: Mapping[str, str]
+    packs: Mapping[str, str]
+
+    @classmethod
+    def of(cls, rules: PlanRules) -> _Names:
+        return cls(
+            zone=rules.cadence.timezone,
+            pillars={pillar.id: pillar.name for pillar in rules.pillars.pillars},
+            packs={pack.id: pack.name for pack in rules.packs.packs},
+        )
+
+
+def _hook(post: Post) -> str | None:
+    """The post's first non-empty line, cut at a word boundary (``None``: no text yet)."""
+    line = next((line for line in post.display_text.splitlines() if line.strip()), "")
+    return clean_title(line, limit=MAX_TODAY_HOOK) or None
+
+
+def slot_label(utc: str, zone: str) -> str:
+    """``Thu Dec 3 at 10:00``: the local day, date and time of a slot (posts a week apart stay
+    apart, unlike the titles' ``Thu 10:00``)."""
+    local_day, clock = local_date_time(utc, zone)
+    day = date.fromisoformat(local_day)
+    return f"{weekday_of(local_day).capitalize()} {_MONTHS[day.month - 1]} {day.day} at {clock}"
+
+
+def _slot(slot: Slot | None, zone: str) -> TodaySlot | None:
+    return TodaySlot(utc=slot.utc, label=slot_label(slot.utc, zone)) if slot is not None else None
+
+
+def _post_context(
+    post: Post, names: _Names, readiness: ApprovalReadiness | None = None
+) -> TodayPost:
+    approval = (
+        TodayApproval(
+            state=readiness.state,
+            to_confirm=readiness.to_confirm,
+            blockers=list(readiness.blockers),
+            fix=readiness.fix,
+        )
+        if readiness is not None
+        else None
+    )
+    return TodayPost(
+        hook=_hook(post),
+        pillar=post.pillar,
+        pillar_name=names.pillars.get(post.pillar),
+        format=post.format,
+        lane=post.lane,
+        slot=_slot(post.slot, names.zone),
+        approval=approval,
+    )
+
+
+def _gates(article: Article) -> TodayGates:
+    """The gate report on the article's current text (a report for an older text is stale)."""
+    report = article.gates
+    if report is None:
+        return TodayGates(state="not_run")
+    if report.content_sha256 != article.compute_sha256():
+        return TodayGates(state="stale")
+    failing = report.blocking()
+    return TodayGates(state="failing", failing=failing) if failing else TodayGates(state="passed")
+
+
+def _article_context(article: Article, names: _Names) -> TodayArticle:
+    meta = article.meta
+    return TodayArticle(
+        title=meta.title,
+        pillar=meta.pillar,
+        pillar_name=names.pillars.get(meta.pillar) if meta.pillar is not None else None,
+        format=meta.format,
+        format_name=names.packs.get(meta.format) if meta.format is not None else None,
+        word_count=article.word_count,
+        status=article.status,
+        since=article.status_changed_at,
+        last_error=article.last_error,
+        gates=_gates(article),
     )
 
 
@@ -142,6 +313,10 @@ async def _plan_items(store: Store, rules: PlanRules, *, now: datetime) -> list[
         else:
             title = f"Approve the plan for the week of {_week_label(plan.week_start)}"
         research = weekly_slot(plan.week_start, rules.cadence.research_start, plan.timezone)
+        flagship = plan.flagship
+        working_title = (
+            clean_title(flagship.title, limit=_MAX_FLAGSHIP) if flagship is not None else ""
+        )
         items.append(
             _item(
                 "approve_plan",
@@ -151,6 +326,11 @@ async def _plan_items(store: Store, rules: PlanRules, *, now: datetime) -> list[
                 priority="high",
                 due_at=research.utc,
                 refs=TodayRefs(week_start=plan.week_start),
+                plan=TodayPlan(
+                    week_start=plan.week_start,
+                    posts=len(plan.slots),
+                    flagship=working_title or None,
+                ),
             )
         )
     if approved:
@@ -291,6 +471,22 @@ async def _away_kit_items(store: Store, rules: PlanRules, *, now: datetime) -> l
 # --------------------------------------------------------------------------------------------
 
 
+async def _piece_titles(store: Store, interviews: Sequence[Interview]) -> dict[str, str | None]:
+    """The title of each interview's piece by id: its article's title, or its post's hook."""
+    article_ids = sorted({i.article_id for i in interviews if i.article_id is not None})
+    post_ids = sorted(
+        {i.post_id for i in interviews if i.article_id is None and i.post_id is not None}
+    )
+    titles: dict[str, str | None] = {}
+    if article_ids:
+        found = await find_docs(store, Article, [Filter("id", "in", article_ids)], limit=_LIMIT)
+        titles.update((stored.doc.id, stored.doc.meta.title) for stored in found)
+    if post_ids:
+        posts = await find_docs(store, Post, [Filter("id", "in", post_ids)], limit=_LIMIT)
+        titles.update((stored.doc.id, _hook(stored.doc)) for stored in posts)
+    return titles
+
+
 async def _interview_items(store: Store) -> list[TodayItem]:
     found = await find_docs(
         store,
@@ -298,9 +494,10 @@ async def _interview_items(store: Store) -> list[TodayItem]:
         [Filter("status", "in", [InterviewStatus.PENDING.value, InterviewStatus.EXPIRED.value])],
         limit=_LIMIT,
     )
+    interviews = [stored.doc for stored in found]
+    titles = await _piece_titles(store, interviews) if interviews else {}
     items: list[TodayItem] = []
-    for stored in found:
-        interview = stored.doc
+    for interview in interviews:
         open_questions = max(1, len(interview.questions) - len(interview.answers))
         noun = "question" if open_questions == 1 else "questions"
         piece = interview.article_id or interview.post_id
@@ -318,12 +515,18 @@ async def _interview_items(store: Store) -> list[TodayItem]:
                     article_id=interview.article_id,
                     post_id=interview.post_id,
                 ),
+                interview=TodayInterview(
+                    title=titles.get(piece) if piece is not None else None,
+                    questions=open_questions,
+                    status="pending" if interview.status is InterviewStatus.PENDING else "expired",
+                ),
             )
         )
     return items
 
 
-async def _article_items(store: Store, *, now: datetime, zone: str) -> list[TodayItem]:
+async def _article_items(store: Store, *, now: datetime, names: _Names) -> list[TodayItem]:
+    zone = names.zone
     stamp = to_iso(now)
     attention = await find_docs(
         store,
@@ -354,6 +557,7 @@ async def _article_items(store: Store, *, now: datetime, zone: str) -> list[Toda
             continue
         name = article.meta.title or "your article"
         refs = TodayRefs(article_id=article.id)
+        context = _article_context(article, names)
         if article.status is ArticleStatus.NEEDS_ATTENTION:
             items.append(
                 _item(
@@ -363,6 +567,7 @@ async def _article_items(store: Store, *, now: datetime, zone: str) -> list[Toda
                     article_href(article.id),
                     priority="high",
                     refs=refs,
+                    article=context,
                 )
             )
         elif article.last_error == "publish_late":
@@ -374,6 +579,7 @@ async def _article_items(store: Store, *, now: datetime, zone: str) -> list[Toda
                     article_href(article.id),
                     priority="high",
                     refs=refs,
+                    article=context,
                 )
             )
         else:
@@ -384,6 +590,7 @@ async def _article_items(store: Store, *, now: datetime, zone: str) -> list[Toda
                     _title("Review", name),
                     article_href(article.id),
                     refs=refs,
+                    article=context,
                 )
             )
     for stored in pending:
@@ -401,6 +608,7 @@ async def _article_items(store: Store, *, now: datetime, zone: str) -> list[Toda
                 priority="high" if soon else "normal",
                 due_at=publish_at,
                 refs=TodayRefs(article_id=article.id),
+                article=_article_context(article, names),
             )
         )
     return items
@@ -411,7 +619,81 @@ async def _article_items(store: Store, *, now: datetime, zone: str) -> list[Toda
 # --------------------------------------------------------------------------------------------
 
 
-async def _post_items(store: Store, rules: PlanRules, *, now: datetime) -> list[TodayItem]:
+class _Approvals:
+    """The approval readiness of draft posts (``post.approval``), when the wiring passed a
+    :class:`~blogwriter.domain.posts.ReadinessCheck`. It reads what a post does not hold once
+    per request: whether the blocklist is saved, whether the employer AI-use policy is confirmed
+    and the state of each draft's article."""
+
+    def __init__(
+        self,
+        check: ReadinessCheck,
+        *,
+        blocklist: bool,
+        ai_use: bool,
+        articles: Mapping[str, Article],
+    ):
+        self._check = check
+        self._blocklist = blocklist
+        self._ai_use = ai_use
+        self._articles = articles
+
+    @classmethod
+    async def load(
+        cls, store: Store, check: ReadinessCheck | None, drafts: Sequence[Post], *, now: datetime
+    ) -> _Approvals | None:
+        if check is None or not drafts:
+            return None
+        stamp = to_iso(now)
+        blocklist, _ = await read_singleton(store, Blocklist, now=stamp)
+        policy, _ = await read_singleton(store, EmployerPolicy, now=stamp)
+        ids = sorted({post.article_id for post in drafts if post.article_id is not None})
+        articles: dict[str, Article] = {}
+        if ids:
+            found = await find_docs(store, Article, [Filter("id", "in", ids)], limit=_LIMIT * 2)
+            articles = {stored.doc.id: stored.doc for stored in found}
+        return cls(
+            check,
+            blocklist=blocklist.configured,
+            ai_use=policy.ai_use_confirmed,
+            articles=articles,
+        )
+
+    def of(self, post: Post, *, now: datetime) -> ApprovalReadiness:
+        article = self._articles.get(post.article_id) if post.article_id is not None else None
+        return self._check(
+            post,
+            now=now,
+            article_status=article.status if article is not None else None,
+            blocklist_configured=self._blocklist,
+            ai_use_confirmed=self._ai_use,
+        )
+
+
+def _approve_href(post: Post, readiness: ApprovalReadiness | None) -> str:
+    """The composer at the part the next step needs, the article a derivative waits for, or
+    Settings > Policy when a setting clears the blockers first."""
+    href = post_href(post, "posts")
+    if readiness is None:
+        return href
+    if readiness.state == "needs_article" and post.article_id is not None:
+        return article_href(post.article_id)
+    focus = _FOCUS.get(readiness.state)
+    if readiness.state == "blocked" and readiness.fix is not None:
+        if readiness.fix == "settings":
+            return _POLICY_HREF
+        focus = _BLOCKED_FOCUS.get(readiness.fix, focus)
+    return f"{href}&focus={focus}" if focus is not None else href
+
+
+async def _post_items(
+    store: Store,
+    rules: PlanRules,
+    *,
+    now: datetime,
+    names: _Names,
+    readiness: ReadinessCheck | None = None,
+) -> list[TodayItem]:
     cadence = rules.cadence
     zone = cadence.timezone
     grace = timedelta(minutes=cadence.missed_slot_grace_minutes)
@@ -434,9 +716,11 @@ async def _post_items(store: Store, rules: PlanRules, *, now: datetime) -> list[
         ],
         limit=_LIMIT * 2,
     )
+    posts = [stored.doc for stored in found]
+    drafts = [post for post in posts if post.status is PostStatus.DRAFT]
+    approvals = await _Approvals.load(store, readiness, drafts, now=now)
     items: list[TodayItem] = []
-    for stored in found:
-        post = stored.doc
+    for post in posts:
         lane = _LANE_LABELS.get(post.lane, post.lane)
         refs = TodayRefs(post_id=post.id, article_id=post.article_id)
         slot = post.slot
@@ -445,15 +729,17 @@ async def _post_items(store: Store, rules: PlanRules, *, now: datetime) -> list[
             case PostStatus.DRAFT:
                 soon = slot is not None and parse_iso(slot.utc) - now < timedelta(hours=24)
                 title = f"Approve the {lane} post" + (f" for {when}" if when else "")
+                approval = approvals.of(post, now=now) if approvals is not None else None
                 items.append(
                     _item(
                         "approve_post",
                         post.id,
                         title,
-                        post_href(post, "posts"),
+                        _approve_href(post, approval),
                         priority="high" if soon else "normal",
                         due_at=slot.utc if slot is not None else None,
                         refs=refs,
+                        post=_post_context(post, names, approval),
                     )
                 )
             case PostStatus.APPROVED | PostStatus.STAGED | PostStatus.KIT:
@@ -483,6 +769,7 @@ async def _post_items(store: Store, rules: PlanRules, *, now: datetime) -> list[
                         priority="urgent",
                         due_at=slot.utc,
                         refs=refs,
+                        post=_post_context(post, names),
                     )
                 )
             case PostStatus.MISSED:
@@ -503,6 +790,7 @@ async def _post_items(store: Store, rules: PlanRules, *, now: datetime) -> list[
                         priority="high",
                         due_at=offer.utc if offer is not None else None,
                         refs=refs,
+                        post=_post_context(post, names),
                     )
                 )
             case PostStatus.NEEDS_ATTENTION:
@@ -519,6 +807,7 @@ async def _post_items(store: Store, rules: PlanRules, *, now: datetime) -> list[
                         post_href(post) if attempt else post_href(post, "posts"),
                         priority="high",
                         refs=refs,
+                        post=_post_context(post, names),
                     )
                 )
             case _:
@@ -531,7 +820,7 @@ async def _post_items(store: Store, rules: PlanRules, *, now: datetime) -> list[
 # --------------------------------------------------------------------------------------------
 
 
-async def _reminder_items(store: Store, *, now: datetime) -> list[TodayItem]:
+async def _reminder_items(store: Store, *, now: datetime, names: _Names) -> list[TodayItem]:
     stamp = to_iso(now)
     found = await find_docs(
         store,
@@ -571,6 +860,7 @@ async def _reminder_items(store: Store, *, now: datetime) -> list[TodayItem]:
                 due_at=reminder.due_at,
                 priority=priority,
                 refs=TodayRefs(reminder_id=reminder.id, post_id=post.id),
+                post=_post_context(post, names),
             )
         )
     return items
@@ -657,13 +947,54 @@ async def _connection_items(store: Store, *, now: datetime) -> list[TodayItem]:
     ]
 
 
+def _input_title(code: str, label: str, have: int | None, need: int | None) -> str:
+    """What to do for an open owner input, with how far along it is where it is counted."""
+    title = _INPUT_TITLES.get(code, label)
+    return f"{title} ({have} of {need})" if have is not None and need is not None else title
+
+
 async def _owner_input_items(store: Store, *, now: datetime) -> list[TodayItem]:
     inputs = await owner_inputs(store, now=now)
     return [
-        _item("owner_input", item.code, item.label, item.href, priority="low")
+        _item(
+            "owner_input",
+            item.code,
+            _input_title(item.code, item.label, item.have, item.need),
+            item.href,
+            priority="low",
+        )
         for item in inputs.items
         if not item.done
     ]
+
+
+def _waiting_title(code: str, drafts: int) -> str | None:
+    """The title of an owner input every draft waits on, while there are ``drafts``."""
+    if code == "blocklist":
+        noun = "1 draft post waits" if drafts == 1 else f"{drafts} draft posts wait"
+        return f"Save your blocklist: {noun} on it"
+    if code == "ai_use_confirmed":
+        return "Confirm the employer AI-use policy: the claims check waits on it"
+    return None
+
+
+def _raise_settings(items: Sequence[TodayItem]) -> list[TodayItem]:
+    """``items`` with the owner inputs every draft waits on raised while there are drafts: no
+    draft is approved before the blocklist is saved, and none passes the claims check before
+    the employer AI-use policy is confirmed. High priority, saying so."""
+    drafts = sum(1 for item in items if item.kind == "approve_post")
+    if drafts == 0:
+        return list(items)
+    raised: list[TodayItem] = []
+    for item in items:
+        code = item.id.removeprefix("owner_input:") if item.kind == "owner_input" else None
+        title = _waiting_title(code, drafts) if code is not None else None
+        raised.append(
+            item.model_copy(update={"title": _title(title), "priority": "high"})
+            if title is not None
+            else item
+        )
+    return raised
 
 
 async def _restore_items(store: Store, *, now: datetime) -> list[TodayItem]:
@@ -686,10 +1017,14 @@ async def _restore_items(store: Store, *, now: datetime) -> list[TodayItem]:
 # --------------------------------------------------------------------------------------------
 
 
-async def build_today(store: Store, *, now: datetime) -> Today:
+async def build_today(
+    store: Store, *, now: datetime, readiness: ReadinessCheck | None = None
+) -> Today:
     """``GET /api/today``: the week (mode, plan status, this week's scorecard so far) and the
-    items, most urgent first."""
+    items, most urgent first. ``readiness`` (from the wiring) fills draft posts'
+    ``post.approval``; without it they carry none."""
     rules = await load_rules(store, now=now)
+    names = _Names.of(rules)
     cadence = rules.cadence
     zone = cadence.timezone
     week = current_week_start(now, zone)
@@ -700,17 +1035,17 @@ async def build_today(store: Store, *, now: datetime) -> Today:
     groups = await asyncio.gather(
         _plan_items(store, rules, now=now),
         _interview_items(store),
-        _article_items(store, now=now, zone=zone),
-        _post_items(store, rules, now=now),
+        _article_items(store, now=now, names=names),
+        _post_items(store, rules, now=now, names=names, readiness=readiness),
         _away_kit_items(store, rules, now=now),
-        _reminder_items(store, now=now),
+        _reminder_items(store, now=now, names=names),
         _job_items(store, now=now),
         _schedule_items(store),
         _connection_items(store, now=now),
         _owner_input_items(store, now=now),
         _restore_items(store, now=now),
     )
-    items = [item for group in groups for item in group]
+    items = _raise_settings([item for group in groups for item in group])
     items.sort(key=lambda item: (PRIORITY_RANK[item.priority], item.due_at or "~", item.id))
     scorecard = await compute_scorecard(
         store, week_start=week, zone=zone, pillar_ids=rules.pillar_ids, now=now

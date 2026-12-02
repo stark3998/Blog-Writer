@@ -230,6 +230,12 @@ async def test_native_post_from_the_bank(services: FakeServices) -> None:
     material = request.messages[0].parts[0]
     assert "<story" in getattr(material, "text", "")
     assert "<pov" in getattr(material, "text", "")
+    # The prompts that keep a native post to what the material states (no invented
+    # first-person facts), recorded on the post.
+    assert "## Only what the material states" in request.system
+    assert "Tell the story only as far as the material goes" in request.messages[0].text
+    generated = next(record for record in saved.served_by if record.step == "generate")
+    assert generated.prompt_version == "posts.system.v2+posts.native.v2"
 
 
 async def test_scripted_output_with_a_link_is_blocked_by_lint(services: FakeServices) -> None:

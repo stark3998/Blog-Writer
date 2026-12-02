@@ -2,6 +2,7 @@ import { http, HttpResponse, type JsonBodyType } from 'msw';
 
 import { apiUrl } from '@/test/msw';
 
+import { sha256Hex } from '../model/claims';
 import { foldIndex } from '../model/text';
 import type { Finding, Post } from '../model/types';
 
@@ -193,6 +194,15 @@ export function postsServer(initial: readonly Post[], options: PostsServerOption
             : {}),
         }),
       );
+    }),
+    http.post(apiUrl('/api/posts/:postId/claims/confirm'), async ({ request, params }) => {
+      const id = String(params.postId);
+      const body = (await record(request, `/api/posts/${id}/claims/confirm`)) as { field: string; quote: string };
+      const refused = precondition(request, id);
+      if (refused) return refused;
+      const confirmations = posts.get(id)?.post.claimConfirmations ?? [];
+      const confirmation = { field: body.field, quoteSha256: await sha256Hex(body.quote), confirmedAt: T0 };
+      return json(write(id, { claimConfirmations: [...confirmations, confirmation] }));
     }),
     http.post(apiUrl('/api/posts/:postId/unapprove'), async ({ request, params }) => {
       const id = String(params.postId);

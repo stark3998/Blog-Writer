@@ -278,7 +278,7 @@ def package_routers(
         pipeline.get_router(),
         publish_routes.get_router(settings=publish),
         linkedin_posts.get_router(),
-        planner.get_router(),
+        planner.get_router(readiness=linkedin_posts.approval_readiness),
         engagement.get_router(),
         analytics.get_router(),
         illustrations.get_router(),

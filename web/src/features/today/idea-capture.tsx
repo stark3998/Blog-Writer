@@ -185,13 +185,13 @@ export function IdeaCapture() {
   const [open, setOpen] = useState(false);
   const [count, setCount] = useState(0);
   return (
-    <section aria-labelledby="capture-idea" className="mt-12 max-w-measure">
+    <section aria-labelledby="capture-idea">
       <Collapsible open={open} onOpenChange={setOpen}>
         <h2 id="capture-idea" className="sr-only">
           Capture an idea
         </h2>
         <CollapsibleTrigger asChild>
-          <Button variant="secondary">
+          <Button variant="secondary" className="w-full @xl:w-auto">
             <Lightbulb aria-hidden="true" />
             {open ? 'Close the idea form' : 'Capture an idea'}
           </Button>

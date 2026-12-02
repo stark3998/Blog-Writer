@@ -9,19 +9,22 @@ from typing import Annotated, Final, Literal
 from pydantic import Field
 
 from blogwriter.domain.api import ApiModel, Versioned
-from blogwriter.domain.articles import VetoNotice
+from blogwriter.domain.articles import GateName, VetoNotice
 from blogwriter.domain.base import DocId, LocalDate, LocalTime
 from blogwriter.domain.planner import Scorecard, WeekPlan
-from blogwriter.domain.posts import Lane, PostFormat
+from blogwriter.domain.posts import ApprovalFix, ApprovalState, Lane, PostFormat
 from blogwriter.domain.settings import WeekMode
-from blogwriter.domain.states import PlanStatus
+from blogwriter.domain.states import ArticleStatus, PlanStatus
 
 __all__ = [
+    "MAX_TODAY_HOOK",
     "MAX_TODAY_TITLE",
     "PRIORITY_RANK",
     "SLOT_ID_PATTERN",
     "ApproveOut",
     "FlagshipIn",
+    "GatesState",
+    "InterviewState",
     "ModeIn",
     "PlanEditIn",
     "PlanSlotIn",
@@ -29,9 +32,16 @@ __all__ = [
     "ReslotIn",
     "SlotIn",
     "Today",
+    "TodayApproval",
+    "TodayArticle",
+    "TodayGates",
+    "TodayInterview",
     "TodayItem",
     "TodayKind",
+    "TodayPlan",
+    "TodayPost",
     "TodayRefs",
+    "TodaySlot",
     "TodayWeek",
     "VetoView",
     "WeekScorecard",
@@ -39,6 +49,8 @@ __all__ = [
 
 SLOT_ID_PATTERN: Final = r"^[a-z0-9-]+$"
 MAX_TODAY_TITLE: Final = 80
+MAX_TODAY_HOOK: Final = 140
+"""A post's hook on Today: its first line, cut at a word boundary."""
 
 type TodayKind = Literal[
     "approve_plan",
@@ -164,7 +176,101 @@ class TodayRefs(ApiModel):
     week_start: str | None = None
 
 
+def _is_none(value: object) -> bool:
+    return value is None
+
+
+class TodaySlot(ApiModel):
+    utc: str
+    label: str
+    """The local day, date and time in the planner's zone (``Thu Dec 3 at 10:00``)."""
+
+
+class TodayApproval(ApiModel):
+    """What stands between a draft post and its approval (``domain.posts.ApprovalReadiness``):
+    the one next step, how many sentences wait for the owner's confirmation, what blocks it
+    (short phrases, no content, what clears them first leading) and ``fix``, what clears the
+    blockers first (``settings``, ``edit``, ``run_checks``, ``slot``; left out without
+    blockers)."""
+
+    state: ApprovalState
+    to_confirm: int = Field(default=0, ge=0)
+    blockers: list[str] = Field(default_factory=list[str], max_length=10)
+    fix: ApprovalFix | None = Field(default=None, exclude_if=_is_none)
+
+
+class TodayPost(ApiModel):
+    """The post an item is about (approvals, go-live, missed slots, reminders)."""
+
+    hook: str | None = Field(default=None, max_length=MAX_TODAY_HOOK)
+    """The first line of the text, cut at a word boundary (``None``: no text yet)."""
+    pillar: str
+    pillar_name: str | None = None
+    """The pillar's name in the owner's settings (``None``: no longer a pillar)."""
+    format: PostFormat
+    lane: Lane
+    slot: TodaySlot | None = None
+    approval: TodayApproval | None = Field(default=None, exclude_if=_is_none)
+    """Draft posts only (``approve_post``)."""
+
+
+type GatesState = Literal["passed", "failing", "stale", "not_run"]
+
+
+class TodayGates(ApiModel):
+    """The article's gate report on its current text: every gate cleared (``passed``), some not
+    (``failing``: which), a report for an older version (``stale``) or none (``not_run``)."""
+
+    state: GatesState
+    failing: list[GateName] = Field(default_factory=list[GateName])
+
+
+class TodayArticle(ApiModel):
+    """The article an item is about (reviews, the veto window, an article that needs the owner)."""
+
+    title: str | None = None
+    pillar: str | None = None
+    pillar_name: str | None = None
+    format: str | None = None
+    format_name: str | None = None
+    """The format pack's name (``None``: no format, or no longer a pack)."""
+    word_count: int = Field(default=0, ge=0)
+    status: ArticleStatus
+    since: str
+    """When it entered its status (``statusChangedAt``)."""
+    last_error: str | None = None
+    """Why it needs the owner, as a code (``publish_late``, ``refused``...), never text."""
+    gates: TodayGates
+
+
+type InterviewState = Literal["pending", "expired"]
+
+
+class TodayInterview(ApiModel):
+    """The interview an item is about; its due time is the item's ``dueAt``."""
+
+    title: str | None = None
+    """The piece it belongs to: its article's title, or its post's hook."""
+    questions: int = Field(ge=0)
+    """Questions still open."""
+    status: InterviewState = "pending"
+    """``pending``: its piece waits for the answers until ``dueAt``; ``expired``: the due time
+    passed and the piece went on without them (answering still counts)."""
+
+
+class TodayPlan(ApiModel):
+    """The proposed plan an item is about."""
+
+    week_start: str
+    posts: int = Field(ge=0)
+    flagship: str | None = None
+    """The flagship article's working title (``None``: no flagship this week)."""
+
+
 class TodayItem(ApiModel):
+    """One thing that waits on the owner. ``post``, ``article``, ``interview`` and ``plan`` say
+    what it is about (left out when they do not apply)."""
+
     id: str
     """Stable per item: ``<kind>:<document id>``."""
     kind: TodayKind
@@ -174,6 +280,10 @@ class TodayItem(ApiModel):
     due_at: str | None = None
     priority: Priority = "normal"
     refs: TodayRefs = Field(default_factory=TodayRefs)
+    post: TodayPost | None = Field(default=None, exclude_if=_is_none)
+    article: TodayArticle | None = Field(default=None, exclude_if=_is_none)
+    interview: TodayInterview | None = Field(default=None, exclude_if=_is_none)
+    plan: TodayPlan | None = Field(default=None, exclude_if=_is_none)
 
 
 class TodayWeek(ApiModel):

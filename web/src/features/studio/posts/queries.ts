@@ -7,6 +7,7 @@ import { useApiInfiniteQuery, useApiQuery } from '@/lib/query/api-query';
 import { KB_SINGLETONS, queryKeys } from '@/lib/query/keys';
 import { useMachines as useMachineTable } from '@/lib/query/machines';
 
+import { sha256Hex } from './model/claims';
 import type { Machines } from './model/machines';
 
 /**
@@ -62,6 +63,26 @@ export function useDebouncedValue<T>(value: T, delayMs: number): T {
 
 /** How long the composer waits after a keystroke before it asks the server's lint. */
 export const LINT_DEBOUNCE_MS = 400;
+
+const NO_DIGESTS: ReadonlyMap<string, string> = new Map();
+
+/**
+ * The SHA-256 of each sentence the owner may confirm on a post, so the composer can tell which
+ * ones they confirmed (`post.claimConfirmations` holds hashes, never the sentences). Computed in
+ * the browser, nothing is sent; an empty map until it is done.
+ */
+export function useClaimDigests(postId: string, quotes: readonly string[]): ReadonlyMap<string, string> {
+  const query = useQuery({
+    queryKey: [...queryKeys.posts.detail(postId), 'claim-digests', quotes] as const,
+    queryFn: async (): Promise<ReadonlyMap<string, string>> =>
+      new Map(await Promise.all(quotes.map(async (quote) => [quote, await sha256Hex(quote)] as const))),
+    enabled: quotes.length > 0,
+    staleTime: Number.POSITIVE_INFINITY,
+    gcTime: 60_000,
+    placeholderData: keepPreviousData,
+  });
+  return query.data ?? NO_DIGESTS;
+}
 
 /**
  * The live composer lint (`POST /api/posts/{id}/lint`: deterministic, nothing stored) for the

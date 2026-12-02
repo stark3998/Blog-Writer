@@ -149,12 +149,12 @@ async def test_today_collects_what_needs_the_owner(
         f"/studio/{ids['review']}/interview"
     )
     assert items["approve_plan:plan-2026-11-30"]["dueAt"] == "2026-11-30T13:00:00.000000Z"
-    owner_inputs = [i for i in today["items"] if i["kind"] == "owner_input"]
-    assert {i["id"] for i in owner_inputs} >= {
-        "owner_input:blocklist",
-        "owner_input:linkedin_samples",
-    }
-    assert all(i["priority"] == "low" for i in owner_inputs)
+    owner_inputs = {i["id"]: i for i in today["items"] if i["kind"] == "owner_input"}
+    assert set(owner_inputs) >= {"owner_input:blocklist", "owner_input:linkedin_samples"}
+    # A draft waits: the blocklist and the AI-use policy rise; the rest stay quiet.
+    raised = {"owner_input:blocklist", "owner_input:ai_use_confirmed"}
+    assert {i for i, item in owner_inputs.items() if item["priority"] == "high"} == raised
+    assert all(item["priority"] == "low" for i, item in owner_inputs.items() if i not in raised)
     ranks = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
     order = [ranks[i["priority"]] for i in today["items"]]
     assert order == sorted(order)

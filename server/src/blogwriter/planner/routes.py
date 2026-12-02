@@ -8,7 +8,8 @@ one-tap phone action and needs no ``If-Match``.
 
 Routes:
 
-- ``GET /api/today``: the action inbox (:mod:`.today`).
+- ``GET /api/today``: the action inbox (:mod:`.today`); draft posts carry their approval
+  readiness when the wiring passes the posts package's check (``get_router(readiness=...)``).
 - ``GET /api/plan/weeks?from=&limit=&cursor=``: plans from a week on (default: this week).
 - ``GET /api/plan/weeks/{weekStart}``: one plan (404 for a missing plan or a non-Monday).
 - ``POST /api/plan/weeks/{weekStart}/generate``: 202, ``planner.plan-week`` (origin owner);
@@ -58,7 +59,7 @@ from blogwriter.domain.docstore import Stored, find_docs, read_doc, read_singlet
 from blogwriter.domain.jobflow import enqueue_once
 from blogwriter.domain.jobtypes import PLANNER_PLAN_WEEK
 from blogwriter.domain.planner import Reminder, WeekPlan
-from blogwriter.domain.posts import Post, Slot
+from blogwriter.domain.posts import Post, ReadinessCheck, Slot
 from blogwriter.domain.settings import CadenceSettings
 from blogwriter.domain.states import PlanStatus, ReminderStatus
 from blogwriter.domain.weeks import add_days, plan_id, slot_utc
@@ -140,15 +141,19 @@ async def _reslot_target(
             return offer
 
 
-def get_router() -> APIRouter:
+def get_router(*, readiness: ReadinessCheck | None = None) -> APIRouter:
     """Routes under ``/api/today``, ``/api/plan``, ``/api/reminders``, ``/api/posts/{id}/reslot``
-    and ``/api/articles/{id}/veto``."""
+    and ``/api/articles/{id}/veto``.
+
+    ``readiness``: how close a draft post is to approval (``linkedin.posts.approval_readiness``,
+    passed by :mod:`blogwriter.main`; the planner may not import the posts package). Without it,
+    Today's draft posts carry no ``approval``."""
     router = APIRouter(prefix="/api", tags=["planner"])
 
     @router.get("/today")
     async def get_today(store: StoreDep, clock: ClockDep) -> Today:
         with problems():
-            return await build_today(store, now=clock.now())
+            return await build_today(store, now=clock.now(), readiness=readiness)
 
     # ---- week plans ----------------------------------------------------------------------
 

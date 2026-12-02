@@ -53,7 +53,7 @@ describe('the LinkedIn composer', () => {
     for (const name of ['Hook and text', 'Preview', 'Checks', 'Approval']) {
       expect(screen.getByRole('heading', { level: 2, name })).toBeInTheDocument();
     }
-    expect(await screen.findByText('Nothing blocks approval.')).toBeInTheDocument();
+    expect(await screen.findByText('The lint found nothing that blocks approval.')).toBeInTheDocument();
   });
 
   it('replaces the opening when you pick another hook, and switches the preview width', async () => {
@@ -84,14 +84,14 @@ describe('the LinkedIn composer', () => {
     const text = await textBox();
     const withLink = `${DISPLAY_TEXT}\n\nhttps://example.com/x`;
     fireEvent.change(text, { target: { value: withLink } });
-    expect(await screen.findByText('1 problem blocks approval.')).toBeInTheDocument();
+    expect(await screen.findByText('The lint found 1 problem that blocks approval.')).toBeInTheDocument();
     expect(screen.getByText('Remove the link: posts carry no links.')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Show in the text' }));
     expect(text).toHaveFocus();
     expect(text.selectionStart).toBe(DISPLAY_TEXT.length + 2);
     expect(text.selectionEnd).toBe(withLink.length);
     expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
-    expect(screen.getByRole('list', { name: 'Before you can approve' })).toHaveTextContent('Fix the problems that block approval.');
+    expect(screen.getByRole('list', { name: 'Before you can approve' })).toHaveTextContent('1 problem in the text blocks approval: see Checks.');
   });
 
   it('saves with the etag the edit started from, and a newer save opens the conflict dialog', async () => {

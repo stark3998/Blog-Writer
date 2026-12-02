@@ -4,9 +4,11 @@ quick takes, repurposed posts, and regeneration of a post's hooks, text or carou
 Every call is ``Task.DRAFT`` (``Task.REVISE`` when the owner gives an instruction) at
 ``Sensitivity.ANONYMIZED``, tool-free, after ``require_ai_use`` and a blocklist check of
 everything that goes to the model (material, the current post, the instruction). Background
-calls pause on the spend brake. The system prompt (``prompts/system.v1.md``) carries the plan's
+calls pause on the spend brake. The system prompt (``prompts/system.v2.md``) carries the plan's
 rules (banned openers, AI tells, slop structures, zero links, exact numbers, inline
-attribution, the hook taxonomy and fold, format limits) and the active Voice & Style Guide.
+attribution, only what the material states: no invented first-person actions, events or
+outcomes, neutral connecting sentences, views from the POV bank or framed as views, the hook
+taxonomy and fold, format limits) and the active Voice & Style Guide.
 
 The model returns structured output: hook variants with a ``hookType`` and a concrete detail,
 the body, hashtags (only the pillar's approved ones are kept), citation ids (attributions are

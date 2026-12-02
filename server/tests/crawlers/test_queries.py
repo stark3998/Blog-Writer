@@ -18,7 +18,7 @@ from blogwriter.core.site import SITE_REQUEST_EVENT, SITE_REQUEST_FIELDS
 REPO_DIR: Final = Path(__file__).resolve().parents[3]
 SCRIPT: Final = REPO_DIR / "scripts" / "crawl-report.sh"
 DOC: Final = REPO_DIR / "docs" / "v2" / "build" / "integration.md"
-QUERIES: Final = ("hits", "first-fetch", "errors", "feeds")
+QUERIES: Final = ("hits", "first-fetch", "errors", "feeds", "ai")
 _BLOCK: Final = re.compile(r"<!-- crawl-query: ([a-z-]+) -->\n```kql\n(.*?)\n```", re.DOTALL)
 _ENTRY_FIELD: Final = re.compile(r"\bentry\.([a-z_]+)")
 _GUID: Final = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
@@ -62,7 +62,7 @@ def test_the_queries_read_only_what_the_site_request_line_has() -> None:
     queries = documented()
     used = {field for query in queries.values() for field in _ENTRY_FIELD.findall(query)}
     assert used <= {"event", "aborted", *SITE_REQUEST_FIELDS}
-    assert {"bot", "bot_verified", "site_path", "status", "feed_subscribers"} <= used
+    assert {"bot", "bot_verified", "site_path", "status", "feed_subscribers", "ai_referrer"} <= used
     for name, query in queries.items():
         assert f'tostring(entry.event) == "{SITE_REQUEST_EVENT}"' in query, name
 

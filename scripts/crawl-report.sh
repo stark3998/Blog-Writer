@@ -14,11 +14,14 @@
 #   first-fetch   when each bot first fetched each article that went live in the window
 #   errors        4xx/5xx answers and cut-short responses to bots, by bot, status and path
 #   feeds         feed polls per reader, feed and day, with the subscriber counts readers report
+#   ai            AI assistants (ChatGPT, Claude, Perplexity...) by page: search crawls, fetches
+#                 made while answering someone, training crawls and visits from their answers
 #
 # Options (each falls back to the environment variable in brackets):
 #   -g, --resource-group NAME   [RESOURCE_GROUP]  the app's resource group (rg-blog-writer-dev)
 #   -a, --app NAME              [CONTAINER_APP]   the container app (ca-blog-writer-v2)
-#   -d, --days N                                  look back N days (default 7; first-fetch 30)
+#   -d, --days N                                  look back N days (default 7; first-fetch
+#                                                 and ai 30)
 #   -o, --output FORMAT                           table (default), json, jsonc, tsv, yaml
 #       --print                                   print the query, ready to paste, and stop
 #   -h, --help
@@ -31,12 +34,13 @@
 #   scripts/crawl-report.sh hits
 #   scripts/crawl-report.sh --days 30 --output json errors
 #   scripts/crawl-report.sh --print first-fetch | pbcopy
+#   scripts/crawl-report.sh ai
 
 set -euo pipefail
 
 readonly DEFAULT_RESOURCE_GROUP="rg-blog-writer-dev"
 readonly DEFAULT_CONTAINER_APP="ca-blog-writer-v2"
-readonly QUERIES="hits first-fetch errors feeds"
+readonly QUERIES="hits first-fetch errors feeds ai"
 readonly OUTPUTS="table json jsonc tsv yaml yamlc"
 # Azure resource names as this script accepts them: never starting with "-", no spaces or
 # quotes (the app name goes into the query as a string literal).
@@ -108,7 +112,7 @@ parse_args() {
   [[ -n "$QUERY" ]] || die "name a query: $QUERIES (see --help)"
   one_of "$QUERY" "$QUERIES" || die "unknown query: $QUERY (one of: $QUERIES)"
   if [[ -z "$DAYS" ]]; then
-    if [[ "$QUERY" == first-fetch ]]; then DAYS=30; else DAYS=7; fi
+    if [[ "$QUERY" == first-fetch || "$QUERY" == ai ]]; then DAYS=30; else DAYS=7; fi
   fi
   # Plain integers only: the value goes into the query and into --timespan.
   [[ "$DAYS" =~ ^[1-9][0-9]{0,2}$ ]] || die "--days must be a number of days from 1 to 999"
@@ -198,6 +202,38 @@ ContainerAppConsoleLogs_CL
     errors = countif(status >= 400), subscribers = max(reported), last_poll = max(TimeGenerated)
     by day = startofday(TimeGenerated), reader, path
 | order by day desc, subscribers desc
+KQL
+      ;;
+    ai)
+      cat <<'KQL'
+// AI assistants and the site, by assistant and page: their search crawlers indexing it, fetches
+// made while answering someone (the page was used in an answer), training crawls, and people
+// who came from an answer. Crawler requests from outside the operator's published addresses
+// (borrowed User-Agents) count only under not_in_ranges.
+ContainerAppConsoleLogs_CL
+| where TimeGenerated > ago(lookback)
+| where ContainerAppName_s == app and Log_s has "site_request"
+| extend entry = parse_json(Log_s)
+| where tostring(entry.event) == "site_request"
+| extend bot = tostring(entry.bot), path = tostring(entry.site_path),
+    checked = tobool(entry.bot_verified), status = toint(entry.status),
+    referrer = tostring(entry.ai_referrer)
+| extend assistant = case(
+    bot in ("oai-searchbot", "chatgpt-user", "gptbot"), "chatgpt",
+    bot in ("claude-searchbot", "claude-user", "claudebot"), "claude",
+    bot in ("perplexitybot", "perplexity-user"), "perplexity",
+    bot == "human", referrer,
+    "")
+| where assistant != "" and path !startswith "/_next/" and path !startswith "/blog-media/"
+| extend genuine = isnull(checked) or checked
+| summarize
+    search_crawls = countif(genuine and bot in ("oai-searchbot", "claude-searchbot", "perplexitybot")),
+    answer_fetches = countif(genuine and bot in ("chatgpt-user", "claude-user", "perplexity-user")),
+    training_crawls = countif(genuine and bot in ("gptbot", "claudebot")),
+    visits_from_answers = countif(bot == "human" and status between (200 .. 299)),
+    not_in_ranges = countif(checked == false), last_seen = max(TimeGenerated)
+    by assistant, path
+| order by assistant asc, answer_fetches desc, visits_from_answers desc, search_crawls desc
 KQL
       ;;
   esac

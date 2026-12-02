@@ -1,6 +1,7 @@
 """The site's crawl log: one ``site_request`` line per request for a site host (path without
-its query, status, bytes, duration, referer host, bot label, ``bot_verified``), never the client
-address, a query string or a header value; Blog Writer's own requests keep ``http_request``."""
+its query, status, bytes, duration, referer host, the AI assistant a visitor came from, bot
+label, ``bot_verified``), never the client address, a query string or a header value; Blog
+Writer's own requests keep ``http_request``."""
 
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from blogwriter.core.site import (
     SITE_REQUEST_FIELDS,
     SiteGateway,
     SiteGatewayMiddleware,
+    assistant_referral,
     loggable_path,
     referer_host,
 )
@@ -155,6 +157,7 @@ async def test_a_page_logs_one_site_request_line_and_no_http_request(
         "size_bytes": len(PAGE),
         "duration_ms": line["duration_ms"],
         "referer_host": "news.example.org",
+        "ai_referrer": None,
         "bot": "human",
         "bot_verified": None,
         "feed_subscribers": None,
@@ -221,19 +224,74 @@ async def test_googlebot_is_verified_against_the_installed_ranges(
 async def test_verification_is_null_without_fresh_ranges_or_a_published_list(
     app: FastAPI, capture: Capture
 ) -> None:
-    claude = "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ClaudeBot/1.0)"
+    ccbot = "CCBot/2.0 (https://commoncrawl.org/faq/)"
     async with asgi_client(app, base_url=SITE) as client:
         await client.get("/", headers={"User-Agent": GOOGLEBOT, "X-Forwarded-For": GOOGLE_IP})
         with bot_ranges_installed(google_ranges(fresh_for=-1.0)):
             await client.get("/", headers={"User-Agent": GOOGLEBOT, "X-Forwarded-For": GOOGLE_IP})
         with bot_ranges_installed(google_ranges()):
-            await client.get("/", headers={"User-Agent": claude, "X-Forwarded-For": GOOGLE_IP})
+            await client.get("/", headers={"User-Agent": ccbot, "X-Forwarded-For": GOOGLE_IP})
     lines = capture.events("site_request")
     assert [(line["bot"], line["bot_verified"]) for line in lines] == [
         ("googlebot", None),  # nothing loaded
         ("googlebot", None),  # stale
-        ("claudebot", None),  # no published list
+        ("ccbot", None),  # no published list
     ]
+
+
+@pytest.mark.parametrize(
+    ("referer", "query", "label"),
+    [
+        (None, b"utm_source=chatgpt.com&utm_medium=referral", "chatgpt"),
+        (None, b"utm_source=ChatGPT.com", "chatgpt"),
+        (None, b"x=1&utm_source=perplexity", "perplexity"),
+        (None, "utm_source=claude.ai", "claude"),
+        (None, b"UTM_SOURCE=chatgpt.com", None),  # parameter names are case-sensitive
+        (None, b"utm_source=newsletter", None),
+        (None, b"utm_source=", None),
+        (None, b"", None),
+        (None, b"&".join(b"f%d=1" % i for i in range(100)) + b"&utm_source=chatgpt.com", None),
+        ("https://chatgpt.com/", b"", "chatgpt"),
+        ("https://chat.openai.com/c/abc", b"", "chatgpt"),
+        ("https://claude.ai/chat/abc", b"", "claude"),
+        ("https://www.perplexity.ai/search?q=x", b"", "perplexity"),
+        ("https://copilot.microsoft.com/chats/x", b"", "copilot"),
+        ("https://gemini.google.com/app", b"", "gemini"),
+        ("https://notchatgpt.com/", b"", None),
+        ("https://chatgpt.com.example.net/", b"", None),
+        ("https://claude.com/blog", b"", None),  # Anthropic's site, not an answer
+        ("https://www.google.com/", b"", None),  # AI Overviews look like search
+        ("https://www.bing.com/chat", b"", None),
+        ("https://www.google.com/", b"utm_source=chatgpt.com", "chatgpt"),
+    ],
+)
+def test_the_assistant_a_visitor_came_from(
+    referer: str | None, query: bytes | str, label: str | None
+) -> None:
+    assert assistant_referral(referer, query) == label
+
+
+async def test_visits_from_ai_answers_log_the_assistant_and_nothing_else(
+    app: FastAPI, capture: Capture
+) -> None:
+    async with asgi_client(app, base_url=SITE) as client:
+        await client.get(
+            "/blog/post?utm_source=chatgpt.com&utm_campaign=SECRET-CAMPAIGN",
+            headers={"User-Agent": BROWSER},
+        )
+        await client.get(
+            "/blog/post",
+            headers={"User-Agent": BROWSER, "Referer": "https://claude.ai/chat/SECRET-CHAT"},
+        )
+        await client.get("/blog/post?utm_source=SECRET-SOURCE", headers={"User-Agent": BROWSER})
+    lines = capture.events("site_request")
+    assert [(line["ai_referrer"], line["referer_host"]) for line in lines] == [
+        ("chatgpt", None),
+        ("claude", "claude.ai"),
+        (None, None),
+    ]
+    assert "SECRET" not in capture.text
+    assert "utm_" not in capture.text
 
 
 async def test_feed_readers_log_their_subscriber_count(app: FastAPI, capture: Capture) -> None:

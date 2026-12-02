@@ -19,7 +19,9 @@ BLOCKS: dict[str, tuple[str, ...]] = {
     "oai-searchbot": ("104.210.140.128/28",),
     "gptbot": ("132.196.86.0/24",),
     "chatgpt-user": ("104.208.184.192/28",),
+    "anthropic": ("216.73.216.0/22",),
     "perplexitybot": ("107.20.236.150/32",),
+    "perplexity-user": ("18.97.43.80/32",),
     "applebot": ("17.241.208.160/27",),
 }
 """An address inside each list: the first usable address of its first IPv4 block."""
@@ -29,7 +31,9 @@ INSIDE: dict[str, str] = {
     "oai-searchbot": "104.210.140.130",
     "gptbot": "132.196.86.7",
     "chatgpt-user": "104.208.184.200",
+    "anthropic": "216.73.216.10",
     "perplexitybot": "107.20.236.150",
+    "perplexity-user": "18.97.43.80",
     "applebot": "17.241.208.170",
 }
 

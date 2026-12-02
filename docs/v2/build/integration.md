@@ -248,7 +248,7 @@ The lines go to stdout as JSON like every other line and reach Log Analytics as
  "event": "site_request", "request_id": "5f0c...", "method": "GET", "site_host": "jatinmadan.com",
  "site_path": "/blog/entra-agent-id-blueprints-pkce-mcp-consent", "status": 200,
  "size_bytes": 18234, "duration_ms": 41.7, "referer_host": "www.google.com",
- "bot": "googlebot", "bot_verified": true, "feed_subscribers": null}
+ "ai_referrer": null, "bot": "googlebot", "bot_verified": true, "feed_subscribers": null}
 ```
 
 | Field | Value |
@@ -260,13 +260,15 @@ The lines go to stdout as JSON like every other line and reach Log Analytics as
 | `size_bytes` | body bytes sent (compressed when the site compressed them; 0 for `HEAD` and `304`), `null` when the response did not complete |
 | `duration_ms` | time in the gateway |
 | `referer_host` | the `Referer`'s host name only; `null` without one or for an IP address |
+| `ai_referrer` | the AI assistant whose answer the visitor came from (`chatgpt`, `claude`, `perplexity`, `copilot`, `gemini`, `grok`, `deepseek`, `mistral`, `meta-ai`; `core.site.AI_ASSISTANTS`), told from the `Referer`'s host or the `utm_source` parameter (ChatGPT adds `utm_source=chatgpt.com` to the links in its answers, and its apps send no `Referer`); else `null`. Google's AI Overviews and Bing's Copilot answers come from the search engine's host and stay plain referrals |
 | `bot` | the label from the User-Agent (below) |
 | `bot_verified` | `true`/`false` from the operator's published IP ranges, `null` when that cannot be told (below) |
 | `feed_subscribers` | the subscriber count a feed reader reports in its User-Agent, else `null` |
 | `aborted` | `true`, only on a response that did not complete (the line is then `ERROR`, like a 5xx) |
 
-Never logged: the client address, the query string, the User-Agent or any other header value,
-the referer's path or query, cookies, bodies. The fields are registered in `core.site` and the
+Never logged: the client address, the query string (`ai_referrer` reads `utm_source` and logs
+only the assistant's label, never the value), the User-Agent or any other header value, the
+referer's path or query, cookies, bodies. The fields are registered in `core.site` and the
 logging allowlist still drops anything else. The site's pages are public URLs, which is why the
 path is logged here and still never on Blog Writer's own host.
 
@@ -289,12 +291,12 @@ never counts, and private hops after it (a sidecar in the replica) are skipped. 
 memory against the lists the operators publish (`core.bots.RANGE_SOURCES`): Google's
 `googlebot.json` (Googlebot and Google's other common crawlers: GoogleOther,
 Google-InspectionTool, Google-Extended...), Bing's `bingbot.json`, OpenAI's `searchbot.json`,
-`gptbot.json` and `chatgpt-user.json`, Perplexity's `perplexitybot.json` and Apple's
-`applebot.json`. `false` means the User-Agent names a crawler whose operator publishes its
+`gptbot.json` and `chatgpt-user.json`, Anthropic's `bots.json` (one list for ClaudeBot,
+Claude-SearchBot and Claude-User), Perplexity's `perplexitybot.json` and `perplexity-user.json`,
+and Apple's `applebot.json`. `false` means the User-Agent names a crawler whose operator publishes its
 addresses and the request came from elsewhere: almost always a borrowed User-Agent. `null` means
-it cannot be told: the label has no published list (Anthropic's agents, Perplexity-User,
-DuckDuckBot, YandexBot, CCBot, Google's special-case crawlers and user-triggered fetchers, feed
-readers, `other-bot`, `human`), the list is not loaded or is stale, it has no range of the
+it cannot be told: the label has no published list (DuckDuckBot, YandexBot, CCBot, Google's
+special-case crawlers and user-triggered fetchers, feed readers, `other-bot`, `human`), the list is not loaded or is stale, it has no range of the
 address's IP version, or no public address was found.
 
 **The range lists** (package `crawlers`): `crawlers.refresh-ranges` runs daily at 04:20 in the
@@ -317,7 +319,7 @@ loaded mean no public address reaches the app in `X-Forwarded-For` (a proxy in f
 header instead of appending to it).
 
 **Queries.** Paste one into the workspace's Logs blade, or run it with
-`scripts/crawl-report.sh <name>` (`hits`, `first-fetch`, `errors`, `feeds`; `--days N`,
+`scripts/crawl-report.sh <name>` (`hits`, `first-fetch`, `errors`, `feeds`, `ai`; `--days N`,
 `--output json`, `--print`). The script finds the workspace with `az` on every run (the app, its
 environment, the environment's Log Analytics destination): no workspace, subscription or tenant ID
 is written anywhere. The two `let` lines are the parameters; a server test keeps these blocks and
@@ -420,4 +422,46 @@ ContainerAppConsoleLogs_CL
     errors = countif(status >= 400), subscribers = max(reported), last_poll = max(TimeGenerated)
     by day = startofday(TimeGenerated), reader, path
 | order by day desc, subscribers desc
+```
+
+AI assistants, by assistant and page (default 30 days): their search crawlers indexing the page
+(`search_crawls`), fetches made while answering someone (`answer_fetches`: ChatGPT-User,
+Claude-User and Perplexity-User fetch a page only when it is being used in an answer), training
+crawls, and people who came from an answer (`visits_from_answers`, from `ai_referrer`). Crawler
+requests from outside the operator's published addresses count only under `not_in_ranges`.
+Assistants that crawl under a search engine's name (Copilot uses Bingbot, Gemini Googlebot) show
+only in `visits_from_answers`:
+
+<!-- crawl-query: ai -->
+```kql
+let app = "ca-blog-writer-v2";
+let lookback = 30d;
+// AI assistants and the site, by assistant and page: their search crawlers indexing it, fetches
+// made while answering someone (the page was used in an answer), training crawls, and people
+// who came from an answer. Crawler requests from outside the operator's published addresses
+// (borrowed User-Agents) count only under not_in_ranges.
+ContainerAppConsoleLogs_CL
+| where TimeGenerated > ago(lookback)
+| where ContainerAppName_s == app and Log_s has "site_request"
+| extend entry = parse_json(Log_s)
+| where tostring(entry.event) == "site_request"
+| extend bot = tostring(entry.bot), path = tostring(entry.site_path),
+    checked = tobool(entry.bot_verified), status = toint(entry.status),
+    referrer = tostring(entry.ai_referrer)
+| extend assistant = case(
+    bot in ("oai-searchbot", "chatgpt-user", "gptbot"), "chatgpt",
+    bot in ("claude-searchbot", "claude-user", "claudebot"), "claude",
+    bot in ("perplexitybot", "perplexity-user"), "perplexity",
+    bot == "human", referrer,
+    "")
+| where assistant != "" and path !startswith "/_next/" and path !startswith "/blog-media/"
+| extend genuine = isnull(checked) or checked
+| summarize
+    search_crawls = countif(genuine and bot in ("oai-searchbot", "claude-searchbot", "perplexitybot")),
+    answer_fetches = countif(genuine and bot in ("chatgpt-user", "claude-user", "perplexity-user")),
+    training_crawls = countif(genuine and bot in ("gptbot", "claudebot")),
+    visits_from_answers = countif(bot == "human" and status between (200 .. 299)),
+    not_in_ranges = countif(checked == false), last_seen = max(TimeGenerated)
+    by assistant, path
+| order by assistant asc, answer_fetches desc, visits_from_answers desc, search_crawls desc
 ```

@@ -71,7 +71,9 @@ RANGE_SOURCES: Final[Mapping[str, str]] = MappingProxyType(
         "oai-searchbot": "https://openai.com/searchbot.json",
         "gptbot": "https://openai.com/gptbot.json",
         "chatgpt-user": "https://openai.com/chatgpt-user.json",
-        "perplexitybot": "https://www.perplexity.com/perplexitybot.json",
+        "anthropic": "https://claude.com/crawling/bots.json",
+        "perplexitybot": "https://www.perplexity.ai/perplexitybot.json",
+        "perplexity-user": "https://www.perplexity.ai/perplexity-user.json",
         "applebot": "https://search.developer.apple.com/applebot.json",
     }
 )
@@ -79,7 +81,8 @@ RANGE_SOURCES: Final[Mapping[str, str]] = MappingProxyType(
 ``{"creationTime": ..., "prefixes": [{"ipv4Prefix": "66.249.64.0/27"}, {"ipv6Prefix": ...}]}``.
 Google's ``googlebot.json`` covers its common crawlers (Googlebot, GoogleOther,
 Google-InspectionTool...); its special-case crawlers and user-triggered fetchers have lists of
-their own, which are not loaded."""
+their own, which are not loaded. Anthropic publishes one list for all of its crawlers and
+fetchers (ClaudeBot, Claude-SearchBot, Claude-User)."""
 
 _MAX_AGENT_CHARS: Final = 512
 _MAX_ADDRESS_CHARS: Final = 64
@@ -126,12 +129,12 @@ _CRAWLERS: Final[tuple[tuple[str, str, str | None], ...]] = (
     ("oai-searchbot", "oai-searchbot", "oai-searchbot"),
     ("chatgpt-user", "chatgpt-user", "chatgpt-user"),
     ("gptbot", "gptbot", "gptbot"),
-    ("claude-searchbot", "claude-searchbot", None),
-    ("claude-user", "claude-user", None),
-    ("claude-web", "claude-user", None),
-    ("claudebot", "claudebot", None),
-    ("anthropic-ai", "claudebot", None),
-    ("perplexity-user", "perplexity-user", None),
+    ("claude-searchbot", "claude-searchbot", "anthropic"),
+    ("claude-user", "claude-user", "anthropic"),
+    ("claude-web", "claude-user", "anthropic"),
+    ("claudebot", "claudebot", "anthropic"),
+    ("anthropic-ai", "claudebot", "anthropic"),
+    ("perplexity-user", "perplexity-user", "perplexity-user"),
     ("perplexitybot", "perplexitybot", "perplexitybot"),
     ("applebot", "applebot", "applebot"),
     ("duckduckbot", "duckduckbot", None),

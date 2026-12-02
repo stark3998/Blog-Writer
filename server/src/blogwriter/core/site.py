@@ -36,8 +36,8 @@ app's own) is logged as one ``site_request`` line, in place of the access log's
     {"ts": "...", "level": "INFO", "logger": "blogwriter.core.access", "event": "site_request",
      "request_id": "...", "method": "GET", "site_host": "example.com",
      "site_path": "/blog/some-article", "status": 200, "size_bytes": 18234, "duration_ms": 41.7,
-     "referer_host": "www.google.com", "bot": "googlebot", "bot_verified": true,
-     "feed_subscribers": null}
+     "referer_host": "www.google.com", "ai_referrer": null, "bot": "googlebot",
+     "bot_verified": true, "feed_subscribers": null}
 
 * ``site_path``: the path without its query string, percent-encoded one way whatever the client
   sent, at most :data:`MAX_LOGGED_PATH_CHARS` characters (:func:`loggable_path`).
@@ -45,6 +45,11 @@ app's own) is logged as one ``site_request`` line, in place of the access log's
   and ``304``), ``null`` when the response did not complete, which also adds ``aborted: true``.
 * ``referer_host``: the ``Referer``'s host name only, ``null`` without one or for an IP address
   (:func:`referer_host`).
+* ``ai_referrer``: the AI assistant whose answer the visitor came from (``chatgpt``, ``claude``,
+  ``perplexity``... :data:`AI_ASSISTANTS`), told from the ``Referer``'s host or the ``utm_source``
+  parameter (ChatGPT adds ``utm_source=chatgpt.com`` to the links in its answers, and its apps
+  send no ``Referer``), else ``null`` (:func:`assistant_referral`). Only the label is logged:
+  never the parameter's value or the rest of the query string.
 * ``bot``, ``bot_verified``, ``feed_subscribers``: :mod:`blogwriter.core.bots`. The client address
   (``X-Forwarded-For``) is used for ``bot_verified`` only and never logged; the check is an
   in-memory lookup, never a network call, and answers ``null`` whenever it cannot tell.
@@ -64,7 +69,7 @@ import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Final, cast
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qsl, quote, urlsplit
 
 import httpx
 from starlette.datastructures import Headers
@@ -74,6 +79,7 @@ from blogwriter.core.bots import classify_user_agent, client_address, current_bo
 from blogwriter.core.logging import describe_exception, mark_access_logged, register_log_fields
 
 __all__ = [
+    "AI_ASSISTANTS",
     "INTERNAL_PREFIX",
     "MAX_LOGGED_PATH_CHARS",
     "SITE_REQUEST_EVENT",
@@ -81,6 +87,7 @@ __all__ = [
     "SITE_SECURITY_HEADERS",
     "SiteGateway",
     "SiteGatewayMiddleware",
+    "assistant_referral",
     "loggable_path",
     "normalize_site_hosts",
     "normalize_site_upstream",
@@ -109,11 +116,27 @@ SITE_REQUEST_FIELDS: Final = (
     "size_bytes",
     "duration_ms",
     "referer_host",
+    "ai_referrer",
     "bot",
     "bot_verified",
     "feed_subscribers",
 )
 MAX_LOGGED_PATH_CHARS: Final = 256
+#: AI assistants whose answers link to pages: the label ``ai_referrer`` logs, then the host names
+#: of the assistant's own app (a subdomain counts too). Either one also counts as a ``utm_source``
+#: value. Search engines' AI answers (Google's AI Overviews, Bing's Copilot answers) come from the
+#: search engine's own host and stay plain referrals.
+AI_ASSISTANTS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
+    ("chatgpt", ("chatgpt.com", "chat.openai.com")),
+    ("claude", ("claude.ai",)),
+    ("perplexity", ("perplexity.ai",)),
+    ("copilot", ("copilot.microsoft.com", "copilot.com", "copilot.cloud.microsoft")),
+    ("gemini", ("gemini.google.com",)),
+    ("grok", ("grok.com",)),
+    ("deepseek", ("chat.deepseek.com",)),
+    ("mistral", ("chat.mistral.ai",)),
+    ("meta-ai", ("meta.ai",)),
+)
 
 _HOST_RE: Final = re.compile(r"([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 _LOOPBACK_HOSTS: Final = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -123,6 +146,9 @@ _METHOD_RE: Final = re.compile(r"[A-Z]{1,16}")
 _PATH_SAFE: Final = "/:@!$&'()*+,;=-._~"
 _CUT_ESCAPE: Final = re.compile(r"%[0-9A-F]?$")
 _MAX_REFERER_CHARS: Final = 2048
+_MAX_QUERY_CHARS: Final = 2048
+_MAX_QUERY_FIELDS: Final = 64
+_UTM_SOURCE: Final = "utm_source"
 
 #: Request headers passed to the site (lowercase). Prefixes in :data:`_FORWARD_PREFIXES`.
 _FORWARD_HEADERS: Final = frozenset(
@@ -284,6 +310,39 @@ def referer_host(value: str | None) -> str | None:
     return host
 
 
+def assistant_referral(referer: str | None, query: bytes | str | None) -> str | None:
+    """The :data:`AI_ASSISTANTS` label of the assistant a visitor came from, told from the
+    ``Referer``'s host or else the query string's ``utm_source`` value (the assistant's label or
+    one of its host names, any case), or ``None``. Only ever the label: never the referer, the
+    value or the rest of the query."""
+    host = referer_host(referer)
+    if host is not None:
+        for label, hosts in AI_ASSISTANTS:
+            if any(host == name or host.endswith(f".{name}") for name in hosts):
+                return label
+    source = _utm_source(query)
+    if source is not None:
+        for label, hosts in AI_ASSISTANTS:
+            if source == label or source in hosts:
+                return label
+    return None
+
+
+def _utm_source(query: bytes | str | None) -> str | None:
+    """The first ``utm_source`` value of a query string, lowercase and trimmed, or ``None``."""
+    if not query:
+        return None
+    text = query.decode("latin-1") if isinstance(query, bytes) else query
+    try:
+        pairs = parse_qsl(text[:_MAX_QUERY_CHARS], max_num_fields=_MAX_QUERY_FIELDS)
+    except ValueError:  # more fields than anyone sends
+        return None
+    for key, value in pairs:
+        if key == _UTM_SOURCE:
+            return value.strip().lower() or None
+    return None
+
+
 def _is_internal(path: str) -> bool:
     lowered = path.lower()
     return lowered == INTERNAL_PREFIX or lowered.startswith(f"{INTERNAL_PREFIX}/")
@@ -396,6 +455,9 @@ def _log_site_request(
             "size_bytes": outcome.size if outcome.complete else None,
             "duration_ms": round((time.perf_counter() - outcome.started) * 1000, 1),
             "referer_host": referer_host(headers.get("referer")),
+            "ai_referrer": assistant_referral(
+                headers.get("referer"), cast(bytes, scope.get("query_string") or b"")
+            ),
             "bot": agent.label,
             "bot_verified": verified,
             "feed_subscribers": agent.subscribers,

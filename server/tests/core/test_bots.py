@@ -83,16 +83,16 @@ AGENTS: list[tuple[str | None, BotMatch]] = [
     ),
     (
         "Mozilla/5.0 " + CHROME_LIKE.format("ClaudeBot/1.0; +claudebot@anthropic.com"),
-        BotMatch("claudebot"),
+        BotMatch("claudebot", "anthropic"),
     ),
     (
         "Mozilla/5.0 "
         + CHROME_LIKE.format("Claude-SearchBot/1.0; +Claude-SearchBot@anthropic.com"),
-        BotMatch("claude-searchbot"),
+        BotMatch("claude-searchbot", "anthropic"),
     ),
     (
         "Mozilla/5.0 " + CHROME_LIKE.format("Claude-User/1.0; +Claude-User@anthropic.com"),
-        BotMatch("claude-user"),
+        BotMatch("claude-user", "anthropic"),
     ),
     (
         "Mozilla/5.0 "
@@ -102,7 +102,7 @@ AGENTS: list[tuple[str | None, BotMatch]] = [
     (
         "Mozilla/5.0 "
         + CHROME_LIKE.format("Perplexity-User/1.0; +https://perplexity.ai/perplexity-user"),
-        BotMatch("perplexity-user"),
+        BotMatch("perplexity-user", "perplexity-user"),
     ),
     (
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_5) AppleWebKit/605.1.15 (KHTML, like Gecko) "

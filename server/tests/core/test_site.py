@@ -123,6 +123,8 @@ async def test_response_drops_cookies_and_adds_security_headers(app: FastAPI) ->
     assert response.headers["cache-control"] == "s-maxage=60"
     for name, value in SITE_SECURITY_HEADERS:
         assert response.headers[name] == value
+    # interest-cohort (FLoC) is obsolete: browsers warn about it, so the policy never names it.
+    assert "interest-cohort" not in response.headers["permissions-policy"]
     # Blog Writer's own SPA policy never applies to the site.
     assert "content-security-policy" not in response.headers
 

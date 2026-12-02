@@ -203,7 +203,7 @@ SITE_SECURITY_HEADERS: Final = (
     (
         "permissions-policy",
         "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), "
-        "microphone=(), payment=(), usb=(), interest-cohort=()",
+        "microphone=(), payment=(), usb=()",
     ),
     ("x-frame-options", "SAMEORIGIN"),
     ("cross-origin-opener-policy", "same-origin"),

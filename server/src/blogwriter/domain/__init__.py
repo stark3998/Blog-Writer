@@ -10,7 +10,7 @@ The binding description is ``docs/v2/build/contract.md``. Modules:
   :mod:`.articles`, :mod:`.posts`, :mod:`.planner` (week plans, reminders),
   :mod:`.engagement`, :mod:`.analytics`, :mod:`.ephemeral`, :mod:`.backups`, :mod:`.seeds`
   (the v1 migration's proposals for kb and voice), :mod:`.publishing` (the ledger of first
-  publishes).
+  publishes), :mod:`.crawlers` (the crawler IP range lists the site's crawl log checks).
 - Pure helpers: :mod:`.hashing` (approval hash, article hash, URL normalization),
   :mod:`.weeks` (DST, weeks), :mod:`.confidentiality` (blocklist matching, fail closed, the
   AI-use gate), and the calibration functions in :mod:`.settings`.
@@ -69,6 +69,7 @@ from blogwriter.domain.confidentiality import (
     check_texts,
     require_ai_use,
 )
+from blogwriter.domain.crawlers import CrawlerRangeList, CrawlerRanges
 from blogwriter.domain.engagement import EngagementItem, EngagementRecord, WatchEntry
 from blogwriter.domain.ephemeral import OAuthState, SeedText
 from blogwriter.domain.hashing import approval_hash, article_sha256, normalize_url, url_sha256
@@ -125,6 +126,7 @@ DOCUMENT_TYPES: tuple[type[Document], ...] = (
     ProfileChecklist,
     BackupStatus,
     FirstPublishLedger,
+    CrawlerRanges,
     KbSeed,
     Experiment,
     InsightSuggestion,
@@ -178,6 +180,8 @@ __all__ = [
     "CadenceSettings",
     "Citation",
     "ConfidentialText",
+    "CrawlerRangeList",
+    "CrawlerRanges",
     "Document",
     "DomainModel",
     "EmployerPolicy",

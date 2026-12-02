@@ -9,7 +9,9 @@ Middleware, outermost first::
 * access log: one JSON line per request (method, route template, status, duration).
 * site gateway (only with ``BW_SITE_HOSTS``): requests for the public portfolio's host names
   go to the portfolio server in this replica (:mod:`blogwriter.core.site`) and never reach
-  anything below; every other host continues down the stack.
+  anything below; every other host continues down the stack. The gateway writes those
+  requests' line itself (``site_request``: path, bot label, ``bot_verified``...) in place of
+  the access log's.
 * security headers: CSP, nosniff, Referrer-Policy, Permissions-Policy, HSTS in prod.
 * error boundary: unexpected exceptions become a generic 500 problem+json (logged without
   their message), still wrapped by the security headers and the access log.

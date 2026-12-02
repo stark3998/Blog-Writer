@@ -103,6 +103,10 @@ Middleware order (outermost first): request id, access log, security headers, er
   the exception message.
 - The access log has method, route **template**, status, duration and request id; never the raw
   path, query string, headers, client address or body. Health checks log at DEBUG.
+- Requests for the public site's hosts (`BW_SITE_HOSTS`) log the gateway's `site_request` line
+  instead (the public path without its query string, the referer's host, a bot label and
+  `bot_verified`; never the client address or a header value): `docs/v2/build/integration.md`
+  section 6.
 
 ## Decisions worth knowing
 

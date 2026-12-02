@@ -205,6 +205,8 @@ def test_lifecycles_start_the_runner_after_every_service() -> None:
     assert isinstance(lifecycles[-1], SchedulesLifecycle)
     assert names.index("AILifecycle") < names.index("CoreServicesLifecycle")
     assert names.index("RenderLifecycle") < names.index("RenderAdapterLifecycle")
+    # The stored crawler ranges are installed before the scheduler could refresh them.
+    assert names.index("CrawlersLifecycle") < names.index("JobsLifecycle")
 
 
 def db_module() -> object:

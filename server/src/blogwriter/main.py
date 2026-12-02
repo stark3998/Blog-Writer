@@ -16,7 +16,8 @@ so the job runner stops (and releases its running jobs) before any service it us
    ``embedder`` (served when the AI router has a ``Task.EMBED`` route).
 4. Package runtime services: storage (``blobs``), render (the renderer, then the
    ``RenderService`` adapter on ``render``), research (``fetcher``), stories (``classifier``),
-   gates (``slop``) and the LinkedIn transport (client, settings and its startup sweep).
+   gates (``slop``) and the LinkedIn transport (client, settings and its startup sweep), and
+   the crawler IP ranges the site gateway's crawl log verifies bots against (from the store).
 5. ``ServicesLifecycle``: ``app.state.services = StateServices(app)`` and ``install_services``
    (job steps), plus the System page's status probes.
 6. ``JobsLifecycle``: records the boot, then starts the runner with :func:`build_registry`
@@ -46,6 +47,7 @@ from blogwriter import (
     analytics,
     articles,
     backups,
+    crawlers,
     db,
     engagement,
     gates,
@@ -135,6 +137,7 @@ SCHEDULE_PROVIDERS: Final[tuple[ScheduleProvider, ...]] = (
     publish_jobs.schedule_entries,
     linkedin_posts.schedule_entries,
     illustrations.schedule_entries,
+    crawlers.schedule_entries,
 )
 """Every package's ``schedule_entries(cadence)`` (contract section 8), seeded at startup and
 again when kb saves the cadence. Packages without schedule items return none."""
@@ -303,6 +306,7 @@ def build_registry(*, publish_runtime: PublishRuntime | None = None) -> JobRegis
     engagement.register_jobs(registry)
     analytics.register_jobs(registry)
     illustrations.register_jobs(registry)
+    crawlers.register_jobs(registry)
     return registry
 
 
@@ -321,6 +325,7 @@ def build_lifecycles(
         stories.StoriesLifecycle(),
         gates.GatesLifecycle(),
         linkedin_transport.TransportLifecycle(),
+        crawlers.CrawlersLifecycle(),
         ServicesLifecycle(status_probes={"portfolio": portfolio_status}),
         JobsLifecycle(registry, on_quarantine=_on_quarantine, hold_scheduler=True),
         SchedulesLifecycle(providers),

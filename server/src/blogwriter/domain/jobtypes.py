@@ -34,6 +34,7 @@ __all__ = [
     "BACKUPS_DUMP",
     "CHILD_RESULT",
     "CONTENT_JOB_PREFIXES",
+    "CRAWLERS_REFRESH_RANGES",
     "DRAFT_RESET",
     "ENGAGEMENT_PURGE",
     "ENTITY_CHANGED",
@@ -148,6 +149,8 @@ ANALYTICS_SUGGEST: Final = "analytics.suggest"
 ANALYTICS_EVAL: Final = "analytics.eval"
 # Opt-in AI illustrations (gpt-image-2)
 ILLUSTRATIONS_GENERATE: Final = "illustrations.generate"
+# The site's crawl log: the crawler IP range lists bot_verified checks
+CRAWLERS_REFRESH_RANGES: Final = "crawlers.refresh-ranges"
 
 ALL_JOB_TYPES: Final = (
     RESEARCH_RUN,
@@ -185,6 +188,7 @@ ALL_JOB_TYPES: Final = (
     ANALYTICS_SUGGEST,
     ANALYTICS_EVAL,
     ILLUSTRATIONS_GENERATE,
+    CRAWLERS_REFRESH_RANGES,
 )
 
 SCHEDULED_JOB_TYPES: Final = frozenset(
@@ -200,6 +204,7 @@ SCHEDULED_JOB_TYPES: Final = frozenset(
         GATES_STANDARDS_REFRESH,
         BACKUPS_DUMP,
         ENGAGEMENT_PURGE,
+        CRAWLERS_REFRESH_RANGES,
     }
 )
 """The only job types a schedule item may start (contract section 8). None of them generates

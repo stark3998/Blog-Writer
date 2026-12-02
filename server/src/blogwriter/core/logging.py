@@ -21,6 +21,11 @@ Rules (see ``ARCHITECTURE.md``, rule 4):
 * The access log records method, route template, status, duration and request id. It never
   records the raw path, query string, headers, client address or bodies. Uvicorn's own access
   log is switched off by :func:`configure_logging`.
+* Requests for the public site's host names are logged by the site gateway instead
+  (``site_request``, :mod:`blogwriter.core.site`): one line per request either way. That line
+  has the public page's path without its query string, the referer's host and a bot label
+  derived from the User-Agent; never the query string, a header value, the client address or a
+  body.
 """
 
 from __future__ import annotations
@@ -53,6 +58,7 @@ __all__ = [
     "configure_logging",
     "current_request_id",
     "describe_exception",
+    "mark_access_logged",
     "register_log_fields",
     "route_template",
 ]
@@ -332,12 +338,24 @@ class RequestIdMiddleware:
 
 _access_logger: Final = logging.getLogger("blogwriter.core.access")
 _METHOD_RE: Final = re.compile(r"[A-Z]{1,16}")
+# Set in the scope by a middleware inside the access log that writes the request's line itself.
+_ACCESS_LOGGED_KEY: Final = "blogwriter.access_logged"
+
+
+def mark_access_logged(scope: Scope) -> None:
+    """Tell :class:`AccessLogMiddleware` that a middleware inside it writes this request's line
+    (the site gateway's ``site_request``), so the access log writes none: one line per request.
+
+    Call it before handling the request, from a middleware placed inside the access log.
+    """
+    scope[_ACCESS_LOGGED_KEY] = True
 
 
 class AccessLogMiddleware:
     """Logs one ``http_request`` line per request: method, route, status, duration_ms.
 
-    Successful health checks log at DEBUG so probes do not flood the log.
+    Successful health checks log at DEBUG so probes do not flood the log. A request an inner
+    middleware logs itself (:func:`mark_access_logged`) gets no ``http_request`` line.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -362,18 +380,19 @@ class AccessLogMiddleware:
             aborted = True
             raise
         finally:
-            status = statuses[0] if statuses else None
-            method = str(scope.get("method", ""))
-            fields: dict[str, object] = {
-                "method": method if _METHOD_RE.fullmatch(method) else "OTHER",
-                "route": route_template(scope),
-                "status": status,
-                "duration_ms": round((time.perf_counter() - started) * 1000, 1),
-            }
-            if aborted:
-                fields["aborted"] = True
-            level = _access_level(status, aborted=aborted, path=str(scope.get("path", "")))
-            _access_logger.log(level, "http_request", extra=fields)
+            if scope.get(_ACCESS_LOGGED_KEY) is not True:
+                status = statuses[0] if statuses else None
+                method = str(scope.get("method", ""))
+                fields: dict[str, object] = {
+                    "method": method if _METHOD_RE.fullmatch(method) else "OTHER",
+                    "route": route_template(scope),
+                    "status": status,
+                    "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+                }
+                if aborted:
+                    fields["aborted"] = True
+                level = _access_level(status, aborted=aborted, path=str(scope.get("path", "")))
+                _access_logger.log(level, "http_request", extra=fields)
 
 
 def _access_level(status: int | None, *, aborted: bool, path: str) -> int:

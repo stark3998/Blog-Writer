@@ -33,6 +33,7 @@ OWNERS = {
     "planner",
     "engagement",
     "analytics",
+    "crawlers",
 }
 
 

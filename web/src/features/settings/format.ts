@@ -224,6 +224,7 @@ const JOB_TYPE_LABELS: Readonly<Record<string, string>> = {
   'engagement.purge': 'Pasted-text cleanup',
   'analytics.suggest': 'Insight suggestions',
   'analytics.eval': 'Evaluation run',
+  'crawlers.refresh-ranges': 'Crawler IP range refresh',
 };
 
 /** "signals.crawl" -> "Feed crawl and triage"; unknown types read as words. */

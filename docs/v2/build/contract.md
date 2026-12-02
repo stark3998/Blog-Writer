@@ -2065,6 +2065,7 @@ recorded before awaiting. Steps are listed in the work orders.
 | `analytics.suggest` | analytics | `{}` | scheduler slot id | none | none | schedule, owner |
 | `analytics.eval` | analytics | `{}` | random; per-topic checkpoints and derived document ids | per topic: the research child, the pipeline child | none | owner |
 | `illustrations.generate` | illustrations | `IllustrationsInput` (`count` 1-3, `direction?`) | `illustrations_job_id(articleId, token)`, written on the article (`illustrationJobId`) before the enqueue | none | none (the image API has no id: each generation is checkpointed before it is awaited and the image stored as it arrives) | owner |
+| `crawlers.refresh-ranges` | crawlers | none | scheduler slot id | none | none | schedule |
 
 The LinkedIn publisher is **not** a job and no job can reach it. Re-runs (`-r<n>`) come from
 `domain.jobflow.enqueue_once`; a delayed job checks its lateness first (section 1.7).
@@ -2091,6 +2092,7 @@ confirmation (System, and a Today item). Every job type below is in
 | `sched-gates-standards` | `gates.standards-refresh` | weekly Sat 05:00 | 48 h | gates |
 | `sched-backups-dump` | `backups.dump` | daily `cadence.backup_time` (03:30) | 12 h | backups |
 | `sched-engagement-purge` | `engagement.purge` | `every(6 * 3600)` | 6 h | engagement |
+| `sched-crawlers-ranges` | `crawlers.refresh-ranges` | daily 04:20 | 24 h | crawlers |
 
 Per-item timing (staging at T-60, reminders, slot checks, scheduled publishes, post expiry,
 interview expiry) uses delayed jobs, never sub-hourly schedule items. Delayed jobs follow the
@@ -2327,6 +2329,22 @@ captions).
   from (not content: the content hash and the approval stay valid) and to the live
   `heroImage.alt` in place. A later re-render keeps the live alt text while the hero shows the
   same image (a new hero image, the owner's instead of the card say, brings its own).
+
+**2026-12-01, revision 9** (the public site's crawl log; details in `integration.md` section 6).
+
+- Core: requests for a site host log one `site_request` line from the gateway (`core.site`)
+  in place of the access log's `http_request` (`core.logging.mark_access_logged`): method,
+  site host, the path without its query string, status, body bytes, duration, the referer's
+  host, a bot label from the User-Agent and `bot_verified` (`core.bots`). Never the client
+  address, a query string or a header value. Blog Writer's own requests are unchanged.
+- Package `crawlers` (job `crawlers.refresh-ranges`, schedule item `sched-crawlers-ranges`,
+  daily 04:20, 24 h maximum lateness; `CrawlersLifecycle`): the IP range lists Google, Bing,
+  OpenAI, Perplexity and Apple publish, fetched through the egress helper, kept in the
+  `settings` singleton `crawler-ranges` (`domain.crawlers.CrawlerRanges`, owner `crawlers`) and
+  installed in memory for the gateway. A list without a good copy for 14 days fails the job
+  `ranges_stale`.
+- Ops: `scripts/crawl-report.sh` runs the documented KQL against the workspace it looks up
+  with `az`.
 
 **2026-11-30, revision 6** (search metadata and honest modified dates).
 

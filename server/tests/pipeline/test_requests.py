@@ -15,6 +15,7 @@ import pytest
 from blogwriter.ai.schema import compile_schema
 from blogwriter.ai.types import Request, Sensitivity, TextPart
 from blogwriter.domain.base import sha256_hex
+from blogwriter.domain.research import BriefTechnicalFact
 from blogwriter.domain.settings import FormatPacks, PillarSettings
 from blogwriter.domain.stories import Interview, InterviewAnswer, InterviewQuestion
 from blogwriter.domain.testing import SAMPLE_NOW, sample_document
@@ -305,6 +306,97 @@ def test_the_reviser_reads_what_to_do_with_a_link_that_is_not_live() -> None:
     assert "- link-not-live (line 3): a link to the author's site that is not a live" in checks
     assert "URL listed in <site_links>" in checks
     assert "- Markdown dialect error raw-html (line 5): fix the construct." in checks
+
+
+TECHNICAL_BRIEF = sample_brief(
+    technical_facts=[
+        BriefTechnicalFact(
+            id="tf-1",
+            kind="command",
+            identifier="a365 develop-mcp evaluate",
+            purpose="Scores one MCP server against the safety checklist.",
+            citation_id=CITATION_ID,
+        ),
+        BriefTechnicalFact(
+            id="tf-2",
+            kind="table",
+            identifier="Cloud`AppEvents",
+            purpose="Advanced hunting table with app activity.",
+            citation_id=CITATION_ID,
+        ),
+    ]
+)
+
+
+def test_the_brief_lists_its_technical_facts_for_the_drafter() -> None:
+    text = render_brief(TECHNICAL_BRIEF)
+    assert "Technical facts:" in text
+    assert "the only ones code snippets may use" in text
+    assert (
+        "- [tf-1] command `a365 develop-mcp evaluate`: Scores one MCP server against the "
+        f"safety checklist. -> [^{CITATION_ID}]"
+    ) in text
+    assert "`Cloud'AppEvents`" in text  # a backtick cannot end the name early
+    assert text.index("Technical facts:") < text.index("Verbatim quotes")
+    assert "Technical facts:" not in render_brief(BRIEF)  # nothing to list, no section
+    request = drafting_request(
+        guide=GUIDE,
+        brief=TECHNICAL_BRIEF,
+        bank=BANK,
+        interview=None,
+        outline=outline_reply(),
+        pack=PACK,
+        pillar=PILLAR,
+    )
+    assert "a365 develop-mcp evaluate" in _texts(request)[1]  # inside the cached prefix
+    assert "three or more code or config snippets" in request.messages[0].text
+
+
+def test_the_reviser_reads_the_names_in_code_nothing_supports() -> None:
+    request = revise_request(
+        guide=GUIDE,
+        brief=TECHNICAL_BRIEF,
+        bank=BANK,
+        interview=None,
+        outline=None,
+        pack=PACK,
+        pillar=PILLAR,
+        title="T",
+        draft="Text.\n",
+        critique=None,
+        words=PACK.min_words,
+        snippets=["--eval-mode", "--eval-mode", "Get-MgUser`Owner"],
+    )
+    checks = next(text for text in _texts(request) if text.startswith("<checks>"))
+    assert checks.count("unsupported-snippet-token") == 2
+    assert (
+        "- unsupported-snippet-token: `--eval-mode` in a code block is not in the brief's "
+        "technical facts or the author's material."
+    ) in checks
+    assert "`Get-MgUser'Owner`" in checks
+
+
+@pytest.mark.parametrize("name", [DRAFT, REVISE])
+def test_snippets_are_composed_from_the_technical_facts(name: str) -> None:
+    prompt = " ".join(load_prompt(name).text.split())
+    assert "technical facts" in prompt
+    assert "contoso.com, <tenant-id>" in prompt
+    assert "Never invent" in prompt
+    for kind in ("flag", "cmdlet", "Graph path", "KQL table", "ActionType"):
+        assert kind in prompt
+    assert "`kql`" in prompt
+
+
+def test_the_drafter_writes_several_snippets_when_the_format_asks() -> None:
+    prompt = " ".join(load_prompt(DRAFT).text.split())
+    assert "write several snippets (three or more when the facts support them)" in prompt
+    assert (
+        "Right after each snippet, a sentence says what it does and carries the citation" in prompt
+    )
+    assert "unsupported-snippet-token" in " ".join(load_prompt(REVISE).text.split())
+    outline = " ".join(load_prompt(OUTLINE).text.split())
+    assert "plan the code" in outline
+    assert "plan several snippets (three or more when the facts support them)" in outline
 
 
 def test_a_revision_without_a_brief_keeps_its_citations() -> None:

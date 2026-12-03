@@ -20,7 +20,7 @@ from blogwriter.ai.types import Task
 from blogwriter.db import CONTAINERS, MemoryStore, NotFound, Store
 from blogwriter.domain.docstore import Stored, create_doc, read_doc, replace_doc
 from blogwriter.domain.ports import FetchedPage, FetchRefused, PageFetcher, services_installed
-from blogwriter.domain.research import ResearchRun
+from blogwriter.domain.research import ResearchRun, TechnicalFactKind
 from blogwriter.domain.settings import Blocklist, BlocklistTerm
 from blogwriter.domain.testing import (
     FakeServices,
@@ -39,6 +39,7 @@ from blogwriter.research.models import (
     PlanOutput,
     SourceExtraction,
     StatOut,
+    TechnicalFactOut,
     VerifiedClaimOut,
     VerifyOutput,
 )
@@ -51,6 +52,7 @@ __all__ = [
     "OWNER_URL",
     "PASSAGE_TEXT",
     "T0",
+    "TECH_PASSAGE",
     "FailingFetcher",
     "FakeCredential",
     "blocklist_doc",
@@ -67,6 +69,7 @@ __all__ = [
     "script_happy_path",
     "search_reply",
     "store_dump",
+    "technical_fact",
     "verify_reply",
 ]
 
@@ -86,6 +89,14 @@ PASSAGE_TEXT = (
     "tenant to 1,000 agent identities per blueprint. Tokens issued to agents last one hour and "
     "cannot be refreshed without the credential of the blueprint."
 )
+
+TECH_PASSAGE = (
+    f"{PASSAGE_TEXT} To review them, run az ad agent-identity list with --blueprint set to the "
+    "blueprint name, and add --output table for a list a person can read. In advanced hunting, "
+    "agent sign-ins land in the AADSignInEventsBeta table."
+)
+""":data:`PASSAGE_TEXT` plus a paragraph that documents a command, two flags and a table (an
+invented example product: test data only)."""
 
 ALLOW_CLAIM = "Microsoft Entra stores each agent identity as its own directory object."
 OPEN_CLAIM = "A 2026 survey found most agent deployments reuse one service principal."
@@ -162,6 +173,10 @@ def plan_reply() -> PlanOutput:
     )
 
 
+def technical_fact(kind: TechnicalFactKind, identifier: str, purpose: str) -> TechnicalFactOut:
+    return TechnicalFactOut(kind=kind, identifier=identifier, purpose=purpose)
+
+
 def extraction(
     claims: Sequence[str],
     quotes: Sequence[str] = (),
@@ -169,6 +184,7 @@ def extraction(
     publisher: str | None = "Microsoft",
     published: str | None = "2026-10-14",
     relevant: bool = True,
+    technical_facts: Sequence[TechnicalFactOut] = (),
 ) -> SourceExtraction:
     return SourceExtraction(
         relevant=relevant,
@@ -176,6 +192,7 @@ def extraction(
         quotes=list(quotes),
         publisher=publisher,
         published=published,
+        technical_facts=list(technical_facts),
     )
 
 

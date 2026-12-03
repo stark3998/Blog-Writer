@@ -18,7 +18,14 @@ from blogwriter.core.testing import (
 from blogwriter.domain.common import Citation, Quote
 from blogwriter.domain.docstore import create_doc, read_doc, update_doc
 from blogwriter.domain.jobtypes import ChildResult, ParentRef, research_job_id
-from blogwriter.domain.research import Brief, BriefClaim, BriefFinding, BriefStat, ResearchRun
+from blogwriter.domain.research import (
+    Brief,
+    BriefClaim,
+    BriefFinding,
+    BriefStat,
+    BriefTechnicalFact,
+    ResearchRun,
+)
 from blogwriter.domain.states import ResearchStatus
 from blogwriter.domain.testing import SAMPLE_NOW, FakeServices, make_app
 from blogwriter.jobs import Job
@@ -314,6 +321,29 @@ async def a_brief(services: FakeServices) -> Brief:
             BriefClaim(id="cl-2", text="Claim two.", citation_id=OWASP),
         ],
         quotes=[Quote(id="q-1", citation_id=NIST, text="shall offer a phishing-resistant option")],
+        technical_facts=[
+            BriefTechnicalFact(
+                id="tf-1",
+                kind="flag",
+                identifier="--server-url",
+                purpose="The endpoint of the server to score.",
+                citation_id=NIST,
+            ),
+            BriefTechnicalFact(
+                id="tf-2",
+                kind="table",
+                identifier="CloudAppEvents",
+                purpose="Advanced hunting table with app activity.",
+                citation_id=OWASP,
+            ),
+            BriefTechnicalFact(
+                id="tf-3",
+                kind="command",
+                identifier="a365 develop-mcp evaluate",
+                purpose="Scores one MCP server.",
+                citation_id=OWASP,
+            ),
+        ],
         citations=[
             Citation(id=NIST, url="https://nist.gov/a", title="NIST", domain="nist.gov"),
             Citation(id=OWASP, url="https://owasp.org/b", title="OWASP", domain="owasp.org"),
@@ -348,6 +378,7 @@ async def test_the_owner_edits_text_and_removes_items(
             "angles": ["My angle."],
             "removeCitationIds": [NIST],
             "removeClaimIds": ["cl-9"],
+            "removeTechnicalFactIds": ["tf-3", "tf-9"],
         },
         headers={**WRITE, "If-Match": etag},
     )
@@ -360,6 +391,8 @@ async def test_the_owner_edits_text_and_removes_items(
     ]
     assert [claim["id"] for claim in item["claims"]] == ["cl-2"]
     assert item["quotes"] == []
+    # The removed citation took its fact with it; tf-3 was removed by id (tf-9 never existed).
+    assert [fact["id"] for fact in item["technicalFacts"]] == ["tf-2"]
     assert [citation["id"] for citation in item["citations"]] == [OWASP]
     assert item["stats"][0]["citationIds"] == [OWASP]
     assert item["stats"][0]["key"] is False
@@ -396,5 +429,21 @@ async def test_brief_edits_are_checked(client: httpx.AsyncClient, services: Fake
         headers={**WRITE, "If-Match": etag},
     )
     assert sneaky.status_code == 422  # the owner never adds quotes or citations
+    invented = await client.put(
+        url,
+        json={
+            "technicalFacts": [
+                {
+                    "id": "tf-9",
+                    "kind": "flag",
+                    "identifier": "--made-up",
+                    "purpose": "Not from any source.",
+                    "citationId": NIST,
+                }
+            ]
+        },
+        headers={**WRITE, "If-Match": etag},
+    )
+    assert invented.status_code == 422  # nor technical facts
     unchanged = (await read_doc(services.store, Brief, brief.id)).doc
     assert unchanged == brief

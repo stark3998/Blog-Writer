@@ -12,9 +12,12 @@
 ``BW_RESEARCH_WEBIQ_QPS``
     Client-side rate limit for Browse calls (the AppID's default limit is 15 queries per second).
 ``BW_RESEARCH_MAX_SOURCES``
-    Sources fetched and extracted per run (owner URLs first, then allowlisted ones).
+    Sources fetched and extracted per run (owner URLs first, then allowlisted ones). Default 24,
+    at most 40: a flagship's research reads enough primary sources (docs, product blogs, the
+    vendor's repositories) to carry technical detail, not only summaries.
 ``BW_RESEARCH_MAX_TOOL_CALLS``
-    ``max_tool_calls`` of each ``web_search`` pass.
+    ``max_tool_calls`` of each ``web_search`` pass. Default 16, at most 50 (quick search keeps
+    its own cap of 4).
 ``BW_RESEARCH_FETCH_TIMEOUT_SECONDS``
     Budget of one fetch (Web IQ, including a pending live crawl; the egress fetch gets its own).
 ``BW_RESEARCH_PASSAGE_MAX_CHARS``
@@ -55,8 +58,8 @@ class ResearchSettings(BaseSettings):
     webiq_endpoint: str | None = None
     webiq_scope: str | None = None
     webiq_qps: float = Field(default=15.0, gt=0, le=1000)
-    max_sources: int = Field(default=12, ge=1, le=40)
-    max_tool_calls: int = Field(default=8, ge=1, le=50)
+    max_sources: int = Field(default=24, ge=1, le=40)
+    max_tool_calls: int = Field(default=16, ge=1, le=50)
     fetch_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
     passage_max_chars: int = Field(default=3000, ge=200, le=20_000)
     quick_timeout_seconds: float = Field(default=90.0, gt=0, le=230)

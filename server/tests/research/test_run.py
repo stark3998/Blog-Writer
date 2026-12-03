@@ -27,6 +27,7 @@ from blogwriter.research.testing import (
     OPEN_URL,
     OWNER_URL,
     PASSAGE_TEXT,
+    TECH_PASSAGE,
     FailingFetcher,
     brief_reply,
     extraction,
@@ -41,6 +42,7 @@ from blogwriter.research.testing import (
     script_happy_path,
     search_reply,
     store_dump,
+    technical_fact,
     verify_reply,
 )
 
@@ -145,9 +147,12 @@ async def test_every_model_call_is_public_stored_false_and_only_search_has_tools
     allow_tool, open_tool = (call.request.tools[0] for call in searches)
     assert isinstance(allow_tool, WebSearchTool)
     assert "learn.microsoft.com" in allow_tool.allowed_domains
+    # Product blogs and code, where commands and flags are documented first.
+    for domain in ("techcommunity.microsoft.com", "microsoft.com", "github.com"):
+        assert domain in allow_tool.allowed_domains
     assert isinstance(open_tool, WebSearchTool)
     assert open_tool.allowed_domains == ()
-    assert all(call.request.max_tool_calls == 8 for call in searches)
+    assert all(call.request.max_tool_calls == 16 for call in searches)
     extractions = [call for call in research if not call.request.tools]
     assert len(extractions) == 2
     assert all(call.request.output_schema is not None for call in extractions)
@@ -239,6 +244,78 @@ async def test_no_passage_reaches_the_store_jobs_events_or_logs(
     texts = [claim.text for claim in brief.claims]
     assert "Each agent identity is created from a blueprint that holds shared credentials." in texts
     assert not any(MARKER in text or "attacker" in text for text in texts)
+
+
+async def test_technical_facts_are_short_names_that_share_the_quote_budget(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Identifiers are kept only as the page spells them, purposes only in the model's own
+    words, and identifiers and quotes of one source stay within 200 verbatim characters
+    (identifiers first). Nothing passage-sized is stored."""
+    caplog.set_level(logging.DEBUG)
+    marked = f"{TECH_PASSAGE} The audit value {MARKER} is written for every listing request."
+    ai = ScriptedModelRunner()
+    fetcher = page_fetcher({ALLOW_URL: marked, OPEN_URL: PASSAGE_TEXT})
+    services = research_services(fetcher=fetcher, ai=ai)
+    await save_blocklist(services.store, BLOCKED_TERM)
+    sentence = marked[marked.index("To review them") :]
+    script_happy_path(
+        ai,
+        extracted=[
+            extraction(
+                [ALLOW_EXTRACTED],
+                [sentence[:150], marked[:150]],
+                technical_facts=[
+                    technical_fact(
+                        "command", "az ad agent-identity list", "Lists one blueprint's agents."
+                    ),
+                    technical_fact("flag", "--blueprint", "Names the blueprint to list from."),
+                    technical_fact("flag", "--output", "Chooses how the list is printed."),
+                    technical_fact(
+                        "table", "AADSignInEventsBeta", "Hunting table with agent sign-ins."
+                    ),
+                    technical_fact("value", marked, "The whole page as a name: never kept."),
+                    technical_fact("value", "--include-disabled", "Invented: not on the page."),
+                    technical_fact("flag", "--blueprint", marked),  # a copied purpose
+                    technical_fact("api", f"https://x.example/{MARKER}", "A URL, not a name."),
+                    # A sentence the page shows is a quote, never a name.
+                    technical_fact(
+                        "value",
+                        "To review them, run az ad agent-identity list with",
+                        "When to list the agents.",
+                    ),
+                    # A purpose that names a flag the page never shows.
+                    technical_fact("value", "table", "Prints a table; add --made-up-flag too."),
+                ],
+            ),
+            extraction(
+                ["Most surveyed teams run their agents under one shared service principal."],
+                publisher="Example",
+            ),
+        ],
+    )
+    run = (await new_run(services)).doc
+    job = await run_research(services, run)
+    assert job.status == "succeeded", job.error
+
+    brief = (await read_doc(services.store, Brief, Brief.id_for(run.id))).doc
+    assert [(fact.kind, fact.identifier, fact.citation_id) for fact in brief.technical_facts] == [
+        ("command", "az ad agent-identity list", ALLOW_CITE),
+        ("flag", "--blueprint", ALLOW_CITE),
+        ("flag", "--output", ALLOW_CITE),
+        ("table", "AADSignInEventsBeta", ALLOW_CITE),
+    ]
+    assert [fact.id for fact in brief.technical_facts] == ["tf-1", "tf-2", "tf-3", "tf-4"]
+    identifiers = sum(len(fact.identifier) for fact in brief.technical_facts)
+    quoted = sum(len(quote.text) for quote in brief.quotes if quote.citation_id == ALLOW_CITE)
+    assert identifiers == 63
+    assert 0 < quoted <= MAX_QUOTE_CHARS - identifiers  # quotes get what the names left
+    dump = await store_dump(services.store)
+    assert MARKER not in dump
+    assert "--include-disabled" not in dump
+    assert "--made-up-flag" not in dump
+    for record in caplog.records:
+        assert MARKER not in record.getMessage() + repr(record.__dict__)
 
 
 # ---------------------------------------------------------------------------------------------

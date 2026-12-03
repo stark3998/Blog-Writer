@@ -8,6 +8,7 @@ import contextlib
 import json
 import logging
 from datetime import timedelta
+from typing import cast
 
 import httpx
 import pytest
@@ -342,6 +343,46 @@ async def test_research_failure_moves_the_article_to_needs_attention(
     assert ai.calls == []
 
 
+async def test_the_research_run_reads_every_link_of_the_idea(services: FakeServices) -> None:
+    """The idea's link and its source links reach the article's research run as owner-typed
+    URLs (read first), in order and without repeats."""
+    await seed_world(services)
+    links = [
+        "https://techcommunity.microsoft.com/blog/security/mcp-safety/4543969",
+        "https://github.com/microsoft/agent-governance-toolkit",
+        "https://learn.microsoft.com/en-us/agent365/cli",
+    ]
+    idea = sample_document(
+        Idea,
+        origin="owner",
+        title="MCP safety checks",
+        pillar="agents",
+        url=links[0],
+        source_urls=links[1:],
+    )
+    await create_doc(services.store, idea)
+    article = await new_article(services, idea_id=idea.id)
+
+    async def stopped_child(ctx: StepContext) -> JsonValue:
+        payload = ResearchRunInput.from_json(ctx.input)
+        failure = ChildResult(ok=False, error_code="cancelled")
+        await finish_child(
+            ctx, current_services().jobs, payload.parent, failure, window=WINDOW, interval=INTERVAL
+        )
+        raise JobFailed("cancelled")
+
+    registry = pipeline_registry(("research.run", [Step("work", stopped_child)]))
+    job_id = pipeline_job_id(article.id, 1)
+    await services.jobs.enqueue(PIPELINE_ARTICLE, job_input(article.id), job_id=job_id)
+    async with running(services, registry):
+        await wait_job(services, job_id, {"succeeded", "failed"})
+    run = (
+        await read_doc(services.store, ResearchRun, ResearchRun.id_for_pipeline(article.id, 1))
+    ).doc
+    assert run.owner_urls == links
+    assert run.idea_id == idea.id
+
+
 async def succeeding_child(ctx: StepContext) -> JsonValue:
     payload = ResearchRunInput.from_json(ctx.input)
     services = current_services()
@@ -609,6 +650,49 @@ async def test_the_critique_loop_revises_at_most_twice(
         revise_text = ai.calls_for(Task.REVISE)[0].request.messages[0].text
         assert "<critique>" in revise_text
         assert "The section never says what broke in the rollout." in revise_text
+
+
+async def test_a_name_in_code_that_nothing_supports_sends_the_draft_back(
+    services: FakeServices, ai: ScriptedModelRunner
+) -> None:
+    """A passing critique is not enough while code names a flag no technical fact, source
+    text or owner material has: the reviser is told which, and the loop runs again."""
+    world = await seed_world(services)
+    job_id = "pipeline-art-snippet-1"
+    invented = draft_body().replace(
+        "## Scope the token to the call",
+        "```bash\nagt scan --eval-mode strict\n```\n\nThe scan scores each server.\n\n"
+        "## Scope the token to the call",
+    )
+    body = bind_citations(clean_draft(invented), sample_brief().citations).text
+    article = await drafting(services, job_id=job_id, markdown=body)
+    ai.add(Task.CRITIQUE, critique(passing=True), critique(passing=True))
+    ai.add(Task.REVISE, draft_body())
+    script_gates(ai)
+    registry = pipeline_registry()
+    await start_at(
+        services,
+        PIPELINE_ARTICLE,
+        job_input(article.id, start_from="draft", interview="skip"),
+        job_id=job_id,
+        step="critique_revise",
+        registry=registry,
+        outputs={**EARLIER, "outline": plan_output(world), "draft": {}, "normalize": {}},
+    )
+    async with running(services, registry):
+        done = await wait_job(services, job_id, {"succeeded", "failed"})
+    assert done.status == "succeeded", done.error
+    loop = done.step("critique_revise")
+    assert loop is not None
+    assert isinstance(loop.output, dict)
+    assert loop.output["loops"] == 1
+    assert loop.output["stopped"] == "passed"
+    rounds = cast("list[dict[str, object]]", loop.output["rounds"])
+    assert [entry["snippets"] for entry in rounds] == [1, 0]
+    revise_text = ai.calls_for(Task.REVISE)[0].request.messages[0].text
+    assert "unsupported-snippet-token: `--eval-mode` in a code block" in revise_text
+    final = await article_doc(services, article.id)
+    assert "--eval-mode" not in final.markdown
 
 
 async def test_max_revise_loops_zero_only_critiques(

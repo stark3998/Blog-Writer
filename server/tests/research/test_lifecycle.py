@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import logging
 import re
+from typing import Literal, cast
 
 import httpx
 import pytest
 from fastapi import FastAPI
 from pydantic import ValidationError
 
+from blogwriter.ai.schema import compile_schema
 from blogwriter.domain.jobtypes import RESEARCH_RUN, SCHEDULED_JOB_TYPES
 from blogwriter.domain.ports import FetchRefused
 from blogwriter.domain.settings import CadenceSettings
@@ -24,6 +26,7 @@ from blogwriter.research import (
     schedule_entries,
     webiq_state,
 )
+from blogwriter.research.models import BriefOutput, PlanOutput, SourceExtraction, VerifyOutput
 from blogwriter.research.prompting import PROMPT_FILES, load_prompt
 from blogwriter.research.run import STEP_NAMES
 from blogwriter.research.settings import DEFAULT_WEBIQ_SCOPE, research_settings
@@ -135,7 +138,7 @@ def test_settings_defaults_are_safe() -> None:
     assert settings.webiq_endpoint is None
     assert not settings.webiq_configured
     assert settings.browse_url is None
-    assert (settings.webiq_qps, settings.max_sources, settings.max_tool_calls) == (15, 12, 8)
+    assert (settings.webiq_qps, settings.max_sources, settings.max_tool_calls) == (15, 24, 16)
     assert (settings.fetch_timeout_seconds, settings.passage_max_chars) == (15, 3000)
     assert settings.quick_timeout_seconds == 90
 
@@ -144,10 +147,12 @@ def test_settings_read_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BW_RESEARCH_WEBIQ_ENDPOINT", "https://api.microsoft.ai")
     monkeypatch.setenv("BW_RESEARCH_WEBIQ_SCOPE", DEFAULT_WEBIQ_SCOPE)
     monkeypatch.setenv("BW_RESEARCH_MAX_SOURCES", "5")
+    monkeypatch.setenv("BW_RESEARCH_MAX_TOOL_CALLS", "40")
     research_settings.cache_clear()
     settings = research_settings()
     assert settings.webiq_configured
     assert settings.max_sources == 5
+    assert settings.max_tool_calls == 40
     assert settings.browse_url == "https://api.microsoft.ai/v3/browse"
 
 
@@ -173,6 +178,9 @@ def test_browse_url_from_the_endpoint(endpoint: str, browse: str) -> None:
         {"webiq_scope": "https://api.microsoft.ai"},
         {"webiq_scope": "not a scope/.default"},
         {"max_sources": 0},
+        {"max_sources": 41},
+        {"max_tool_calls": 0},
+        {"max_tool_calls": 51},
         {"passage_max_chars": 50},
         {"quick_timeout_seconds": 600},
         {"unknown": 1},
@@ -203,6 +211,38 @@ def test_prompts_are_versioned_and_treat_inputs_as_data() -> None:
     assert "<<<CLAIMS" in load_prompt("verify").text
     assert "<<<RESEARCH" in load_prompt("brief").text
     assert "SUMMARY:" in load_prompt("quick").text
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_research_output_schemas_compile_for_both_providers(
+    provider: Literal["openai", "anthropic"],
+) -> None:
+    for model in (PlanOutput, SourceExtraction, VerifyOutput, BriefOutput):
+        schema = compile_schema(provider, model).json_schema()
+        assert schema["type"] == "object"
+    facts = compile_schema(provider, SourceExtraction).json_schema()["properties"]
+    assert "technicalFacts" in cast("dict[str, object]", facts)
+    # A reply without technical facts (or, from OpenAI's strict schema, a null) reads as none.
+    older: dict[str, object] = {
+        "relevant": True,
+        "claims": [],
+        "quotes": [],
+        "publisher": None,
+        "published": None,
+    }
+    assert SourceExtraction.model_validate(older).technical_facts == []
+    compiled = compile_schema(provider, SourceExtraction)
+    reply = json.dumps({**older, "technicalFacts": None} if provider == "openai" else older)
+    assert compiled.validate_json(reply).technical_facts == []
+
+
+def test_the_extract_prompt_asks_for_technical_facts_as_written() -> None:
+    prompt = load_prompt("extract")
+    assert prompt.version == "extract.v2"
+    text = " ".join(prompt.text.split())
+    assert "Technical facts:" in text
+    assert "exactly as the page spells it" in text
+    assert "Never invent or complete a name the page does not show" in text
 
 
 def test_register_jobs_and_no_schedule() -> None:

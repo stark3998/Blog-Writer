@@ -117,7 +117,19 @@ def default_pillars() -> list[Pillar]:
     description, audience, canonical vocabulary, deprecated -> current names, 0-3 hashtags,
     the research allowlists (Entra docs = ``learn.microsoft.com``, NIST SP 800-63-4 =
     ``pages.nist.gov``, Okta docs = ``developer.okta.com`` and ``help.okta.com``, ISO 42001 =
-    ``iso.org``) and the target shares. A fresh list per call."""
+    ``iso.org``) and the target shares. A fresh list per call.
+
+    The agents and identity allowlists also name Microsoft's product blogs and code
+    (``techcommunity.microsoft.com``, ``devblogs.microsoft.com``, ``microsoft.com``,
+    ``microsoft.github.io``, ``github.com``): that is where CLI commands, flags, queries and
+    policy files are documented first. A domain covers its subdomains, in ``web_search``'s
+    ``allowed_domains`` filter and in :func:`blogwriter.research.claims.is_allowlisted` alike, so
+    ``microsoft.com`` already covers the ``learn.``, ``techcommunity.`` and ``devblogs.`` hosts;
+    they stay listed so removing ``microsoft.com`` keeps them. For research ``github.com`` covers
+    every repository (not only Microsoft's: a GitHub source is searched in the allowlist pass and
+    read early) and does not cover ``microsoft.github.io``. Gate 7 never opens a shared code host
+    as a whole (``gates.outbound.SHARED_HOSTS``): an article links only into the repositories its
+    brief cites from an allowlisted source, so a made-up or look-alike repository is refused."""
     return [
         Pillar(
             id="agents",
@@ -162,6 +174,11 @@ def default_pillars() -> list[Pillar]:
                 "learn.microsoft.com",
                 "arxiv.org",
                 "cisa.gov",
+                "techcommunity.microsoft.com",
+                "microsoft.com",
+                "devblogs.microsoft.com",
+                "microsoft.github.io",
+                "github.com",
             ],
             target_share=0.33,
         ),
@@ -222,6 +239,10 @@ def default_pillars() -> list[Pillar]:
                 "pages.nist.gov",
                 "developer.okta.com",
                 "help.okta.com",
+                "microsoft.com",
+                "devblogs.microsoft.com",
+                "microsoft.github.io",
+                "github.com",
             ],
             target_share=0.33,
         ),
@@ -349,7 +370,15 @@ def _default_format_packs() -> list[FormatPack]:
             name="Deep explainer",
             min_words=1800,
             max_words=3000,
-            must_contain=["a Mermaid flow", "a threat model", "config or code", "pitfalls"],
+            must_contain=[
+                "a Mermaid flow",
+                "a threat model",
+                (
+                    "three or more code or config snippets (CLI, KQL, PowerShell or Graph, JSON "
+                    "or YAML) built from the brief's technical facts, when the brief has any"
+                ),
+                "pitfalls",
+            ],
             owner_input="micro_interview",
             min_questions=2,
             max_questions=2,

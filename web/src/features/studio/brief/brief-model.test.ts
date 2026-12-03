@@ -70,6 +70,14 @@ describe('briefs', () => {
     const use = citationUse(briefDoc());
     expect(use.get(CITATION_A.id)).toBe(4);
     expect(use.get(CITATION_B.id)).toBe(4);
+    const withFacts = citationUse(
+      briefDoc({
+        technicalFacts: [
+          { id: 'tf-1', kind: 'flag', identifier: '--server-url', purpose: 'The server to score.', citationId: CITATION_B.id },
+        ],
+      }),
+    );
+    expect(withFacts.get(CITATION_B.id)).toBe(5);
   });
 
   it('numbers footnote markers by the source list and hugs them to the sentence', () => {

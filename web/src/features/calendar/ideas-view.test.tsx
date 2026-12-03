@@ -360,11 +360,73 @@ describe('Calendar > Ideas: pieces, capture and edits', () => {
       title: 'Passkeys for service accounts',
       note: 'Worth a quick take',
       url: null,
+      sourceUrls: [],
       pillar: null,
       suggestedLane: null,
       timeSensitive: false,
     });
     expect(await screen.findByRole('article', { name: 'Passkeys for service accounts' })).toBeInTheDocument();
+  });
+
+  it('adds an idea with source links for its research, one per line', async () => {
+    const fake = serve({ ideas: [] });
+    const { user } = renderApp('/calendar/ideas');
+    await user.click(await screen.findByRole('button', { name: 'Add an idea' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Add an idea' });
+    await user.type(within(dialog).getByRole('textbox', { name: /Title/ }), 'MCP safety checks before go-live');
+    const link = 'https://techcommunity.microsoft.com/blog/security/mcp-safety/4543969';
+    await user.click(within(dialog).getByRole('textbox', { name: /Link/ }));
+    await user.paste(link);
+    const sources = within(dialog).getByRole('textbox', { name: /Sources/ });
+    expect(sources).toHaveAccessibleDescription(/One link per line, up to 10/);
+    // Long link lists are pasted, as an owner would: typing them key by key is slow under load.
+    await user.click(sources);
+    await user.paste(`github.com/microsoft/agent-governance-toolkit\n${link}`);
+    await user.click(within(dialog).getByRole('button', { name: 'Add idea' }));
+    await waitFor(() => {
+      expect(sources).toHaveAttribute('aria-invalid', 'true');
+    });
+    expect(within(dialog).getByText('Line 1 isn’t a whole https:// link.')).toBeInTheDocument();
+    expect(fake.requests('POST /api/ideas')).toHaveLength(0);
+
+    await user.clear(sources);
+    await user.paste(
+      `https://github.com/microsoft/agent-governance-toolkit\n\n${link}\nhttps://github.com/microsoft/agent-governance-toolkit`,
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Add idea' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    // Each link once, and never the idea's own link again.
+    expect(fake.requests('POST /api/ideas').at(-1)?.body).toMatchObject({
+      url: link,
+      sourceUrls: ['https://github.com/microsoft/agent-governance-toolkit'],
+    });
+  });
+
+  it('shows a blocklist hit on a source link', async () => {
+    serve({
+      ideas: [],
+      override: (request) =>
+        request.method === 'POST' && request.path === '/api/ideas'
+          ? problemResponse(422, 'confidential_text', {
+              findings: [
+                { field: 'sourceUrls[0]', code: 'blocklisted-term', severity: 'block', message: 'Blocklisted term.', start: 8, end: 12, ref: 'term-1' },
+              ],
+            })
+          : undefined,
+    });
+    const { user } = renderApp('/calendar/ideas');
+    await user.click(await screen.findByRole('button', { name: 'Add an idea' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Add an idea' });
+    await user.type(within(dialog).getByRole('textbox', { name: /Title/ }), 'A rollout story');
+    const sources = within(dialog).getByRole('textbox', { name: /Sources/ });
+    await user.type(sources, 'https://notes.example.org/rollout');
+    await user.click(within(dialog).getByRole('button', { name: 'Add idea' }));
+    await waitFor(() => {
+      expect(sources).toHaveAttribute('aria-invalid', 'true');
+    });
+    expect(within(dialog).getByText('One of these links matches your blocklist. Remove it.')).toBeInTheDocument();
   });
 
   it('edits the triage, sending only what changed, and resolves a conflict', async () => {
@@ -401,6 +463,35 @@ describe('Calendar > Ideas: pieces, capture and edits', () => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
     expect(await screen.findByText('Consent fatigue is the real risk')).toBeInTheDocument();
+  });
+
+  it('edits the source links, counting the idea’s own link toward the ten', async () => {
+    const fake = serve({ ideas: [MCP] });
+    const { user } = renderApp('/calendar/ideas');
+    await user.click(within(await screen.findByRole('article', { name: MCP.title })).getByRole('button', { name: `More for “${MCP.title}”` }));
+    await user.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: 'Edit the triage…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Edit the triage' });
+    const sources = within(dialog).getByRole('textbox', { name: /Sources/ });
+    expect(sources).toHaveValue('');
+    expect(sources).toHaveAccessibleDescription(/up to 10 with the idea’s link/);
+    const ten = Array.from({ length: 10 }, (_, index) => `https://docs.example.org/${String(index)}`);
+    await user.click(sources);
+    await user.paste(ten.join('\n'));
+    await user.click(within(dialog).getByRole('button', { name: 'Save triage' }));
+    await waitFor(() => {
+      expect(sources).toHaveAttribute('aria-invalid', 'true');
+    });
+    expect(within(dialog).getByText('Up to 10 links in all, counting the idea’s link.')).toBeInTheDocument();
+    expect(fake.requests('PUT /api/ideas/idea-mcp')).toHaveLength(0);
+
+    await user.clear(sources);
+    await user.paste(`${ten[0] ?? ''}\n${MCP.url ?? ''}\n${ten[1] ?? ''}`);
+    await user.click(within(dialog).getByRole('button', { name: 'Save triage' }));
+    await waitFor(() => {
+      expect(fake.requests('PUT /api/ideas/idea-mcp')).toHaveLength(1);
+    });
+    // Only what changed goes out: the links, without the idea's own link.
+    expect(fake.requests('PUT /api/ideas/idea-mcp')[0]?.body).toEqual({ sourceUrls: [ten[0], ten[1]] });
   });
 });
 

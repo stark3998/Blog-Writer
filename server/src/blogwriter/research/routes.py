@@ -86,9 +86,9 @@ def _edited_texts(body: BriefEditIn) -> dict[str, str | None]:
 
 def apply_brief_edit(brief: Brief, body: BriefEditIn) -> Brief:
     """The owner's edit applied to ``brief``: summaries replaced, items removed, references
-    kept consistent (a removed citation takes its claims and quotes with it). Never adds a
-    quote, claim or citation. ``ProblemError`` 422 ``unknown_finding`` for a finding id the
-    brief does not have."""
+    kept consistent (a removed citation takes its claims, quotes and technical facts with it).
+    Never adds a quote, claim, technical fact or citation. ``ProblemError`` 422
+    ``unknown_finding`` for a finding id the brief does not have."""
     findings = list(brief.findings)
     if body.findings is not None:
         by_id = {finding.id: finding for finding in brief.findings}
@@ -105,6 +105,12 @@ def apply_brief_edit(brief: Brief, body: BriefEditIn) -> Brief:
     removed = set(body.remove_citation_ids) & {citation.id for citation in brief.citations}
     removed_claims = set(body.remove_claim_ids)
     quotes = [quote for quote in brief.quotes if quote.citation_id not in removed]
+    removed_facts = set(body.remove_technical_fact_ids)
+    facts = [
+        fact
+        for fact in brief.technical_facts
+        if fact.id not in removed_facts and fact.citation_id not in removed
+    ]
     quote_ids = {quote.id for quote in quotes}
     claims = [
         claim.model_copy(update={"quote_ids": [q for q in claim.quote_ids if q in quote_ids]})
@@ -130,6 +136,7 @@ def apply_brief_edit(brief: Brief, body: BriefEditIn) -> Brief:
         "findings": findings,
         "claims": claims,
         "quotes": quotes,
+        "technical_facts": facts,
         "stats": stats,
         "citations": [c for c in brief.citations if c.id not in removed],
         "edited_by_owner": True,

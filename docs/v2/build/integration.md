@@ -85,7 +85,7 @@ Secrets come from Key Vault references and are never logged.
 | storage | `BW_STORAGE_BLOB_ENDPOINT`, `BW_STORAGE_CONTAINER_MEDIA` (`media`), `_PUBLISHED` (`published`), `_BACKUPS` (`backups`), `BW_STORAGE_MAX_UPLOAD_BYTES` (10485760), `BW_STORAGE_MAX_IMAGE_PIXELS` (12000000). The app identity needs Storage Blob Data Contributor |
 | render | `BW_RENDER_*` (see `render.md`) |
 | stories | `BW_STORIES_INTAKE_MAX_CHARS` (8000, at most 20000), `BW_STORIES_SEED_MAX_CHARS` (60000) |
-| research | `BW_RESEARCH_WEBIQ_ENDPOINT` (`https://api.microsoft.ai`, not the APIM gateway), `BW_RESEARCH_WEBIQ_SCOPE` (`https://api.microsoft.ai/.default`; without it Web IQ stays off), `_WEBIQ_QPS` (15), `_MAX_SOURCES` (12), `_MAX_TOOL_CALLS` (8), `_FETCH_TIMEOUT_SECONDS` (15), `_PASSAGE_MAX_CHARS` (3000), `_QUICK_TIMEOUT_SECONDS` (90) |
+| research | `BW_RESEARCH_WEBIQ_ENDPOINT` (`https://api.microsoft.ai`, not the APIM gateway), `BW_RESEARCH_WEBIQ_SCOPE` (`https://api.microsoft.ai/.default`; without it Web IQ stays off), `_WEBIQ_QPS` (15), `_MAX_SOURCES` (24), `_MAX_TOOL_CALLS` (16), `_FETCH_TIMEOUT_SECONDS` (15), `_PASSAGE_MAX_CHARS` (3000), `_QUICK_TIMEOUT_SECONDS` (90) |
 | signals | `BW_SIGNALS_MAX_ITEMS_PER_FEED` (50), `_MAX_AGE_DAYS` (14), `_TRIAGE_BATCH` (20), `_MIN_RELEVANCE` (0.5), `_FAILING_AFTER` (5) |
 | articles | `BW_ARTICLES_KEEP_VERSIONS` (50) |
 | gates | `BW_GATES_SITE_ORIGIN` (same value as `BW_PUBLISH_SITE_ORIGIN`), `BW_GATES_ATLAS_URL` (the ATLAS data file; the egress byte cap must fit it), `_MAX_LINKS_CHECKED` (25), `_LINK_TIMEOUT_SECONDS` (10), `_NOVELTY_CORPUS` (50) |

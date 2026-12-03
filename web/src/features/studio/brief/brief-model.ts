@@ -18,6 +18,8 @@ export type Brief = Schemas['Brief'];
 export type BriefFinding = Schemas['BriefFinding'];
 export type BriefStat = Schemas['BriefStat'];
 export type BriefClaim = Schemas['BriefClaim'];
+export type BriefTechnicalFact = Schemas['BriefTechnicalFact'];
+export type TechnicalFactKind = Schemas['TechnicalFactKind'];
 export type Quote = Schemas['Quote'];
 export type Citation = Schemas['Citation'];
 export type QuickSearch = Schemas['QuickSearch'];
@@ -123,15 +125,32 @@ export function statSupport(stat: Pick<BriefStat, 'key' | 'citationIds'>): { con
   return { confirmed: stat.key && sources >= 2, sources };
 }
 
-/** How many findings, numbers and claims rest on each citation (the cost of removing it). */
-export function citationUse(brief: Pick<Brief, 'findings' | 'stats' | 'claims'>): ReadonlyMap<string, number> {
+/** How many findings, numbers, claims and technical facts rest on each citation (the cost of removing it). */
+export function citationUse(
+  brief: Pick<Brief, 'findings' | 'stats' | 'claims' | 'technicalFacts'>,
+): ReadonlyMap<string, number> {
   const use = new Map<string, number>();
   const add = (id: string) => use.set(id, (use.get(id) ?? 0) + 1);
   for (const finding of brief.findings ?? []) for (const id of new Set(finding.citationIds ?? [])) add(id);
   for (const stat of brief.stats ?? []) for (const id of new Set(stat.citationIds ?? [])) add(id);
   for (const claim of brief.claims ?? []) add(claim.citationId);
+  for (const fact of brief.technicalFacts ?? []) add(fact.citationId);
   return use;
 }
+
+/** What a technical fact is, in the owner's words. */
+export const TECHNICAL_FACT_KIND_LABEL: Readonly<Record<TechnicalFactKind, string>> = {
+  command: 'Command',
+  flag: 'Flag',
+  setting: 'Setting',
+  'portal-path': 'Portal path',
+  query: 'Query',
+  table: 'Table',
+  api: 'API',
+  permission: 'Permission',
+  file: 'File',
+  value: 'Value',
+};
 
 /** A part of a quick-search answer: text, or a footnote marker (`[^src-id]`) that resolved to a citation. */
 export type AnswerPart =

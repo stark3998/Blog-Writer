@@ -4189,6 +4189,8 @@ export interface components {
             claims?: components["schemas"]["BriefClaim"][];
             /** Quotes */
             quotes?: components["schemas"]["Quote"][];
+            /** Technicalfacts */
+            technicalFacts?: components["schemas"]["BriefTechnicalFact"][];
             /** Citations */
             citations?: components["schemas"]["Citation"][];
             /**
@@ -4231,7 +4233,8 @@ export interface components {
          * @description ``PUT /api/research/briefs/{id}``: the owner edits summaries and removes items.
          *
          *     ``findings`` is the new list of findings: each id must already exist (its citations are
-         *     kept), findings left out are removed. The owner never adds quotes, claims or citations.
+         *     kept), findings left out are removed. The owner never adds quotes, claims, technical facts
+         *     or citations; removing a citation removes its claims, quotes and technical facts.
          */
         BriefEditIn: {
             /** Executivesummary */
@@ -4248,6 +4251,8 @@ export interface components {
             hookSeeds?: string[] | null;
             /** Removeclaimids */
             removeClaimIds?: components["schemas"]["ItemId"][];
+            /** Removetechnicalfactids */
+            removeTechnicalFactIds?: components["schemas"]["ItemId"][];
             /** Removecitationids */
             removeCitationIds?: components["schemas"]["ItemId"][];
         };
@@ -4277,6 +4282,26 @@ export interface components {
             citationIds?: components["schemas"]["CitationId"][];
             /** Asof */
             asOf?: string | null;
+        } & Record<string, unknown>;
+        /**
+         * BriefTechnicalFact
+         * @description One technical fact from one source: what to type, query, call or click, never page text.
+         *
+         *     ``identifier`` is verbatim (the name exactly as the product spells it, never a sentence:
+         *     :func:`reads_as_prose`) and counts against the source's 200-character budget with its
+         *     quotes; ``purpose`` is one paraphrased line. The drafter composes code snippets from these
+         *     facts, and gate 2 flags a snippet identifier that no fact's identifier, source text or
+         *     owner material supports (``unsupported-snippet-token``; a purpose supports nothing).
+         */
+        BriefTechnicalFact: {
+            /** Id */
+            id: string;
+            kind: components["schemas"]["TechnicalFactKind"];
+            /** Identifier */
+            identifier: string;
+            /** Purpose */
+            purpose: string;
+            citationId: components["schemas"]["CitationId"];
         } & Record<string, unknown>;
         /**
          * BuildGuideIn
@@ -5444,6 +5469,8 @@ export interface components {
             note?: string | null;
             url?: components["schemas"]["HttpsUrl"] | null;
             urlSha256?: components["schemas"]["Sha256Hex"] | null;
+            /** Sourceurls */
+            sourceUrls?: components["schemas"]["HttpsUrl"][];
             /** Publisher */
             publisher?: string | null;
             publishedAt?: components["schemas"]["Timestamp"] | null;
@@ -5476,10 +5503,16 @@ export interface components {
         /**
          * IdeaEditIn
          * @description An owner edit: fields left out stay as they are; ``null`` clears an optional field.
+         *
+         *     ``sourceUrls`` replaces the idea's extra links (``null`` or ``[]`` clears them): repeats and
+         *     the idea's ``url`` are dropped, and with ``url`` at most ``MAX_IDEA_SOURCES`` (10) in all
+         *     (the route checks the total, 422 ``validation_failed`` on ``sourceUrls``).
          */
         IdeaEditIn: {
             title?: components["schemas"]["IdeaTitle"] | null;
             note?: components["schemas"]["IdeaNote"] | null;
+            /** Sourceurls */
+            sourceUrls?: components["schemas"]["HttpsUrl"][] | null;
             pillar?: components["schemas"]["PillarId-Input"] | null;
             suggestedLane?: components["schemas"]["IdeaLane"] | null;
             /** Suggestedformat */
@@ -5489,11 +5522,17 @@ export interface components {
         /**
          * IdeaIn
          * @description Quick capture (origin ``quick_capture``).
+         *
+         *     ``sourceUrls``: more links for the article's research (https). Repeats and the ``url``
+         *     itself are dropped; with ``url`` at most ``MAX_IDEA_SOURCES`` (10) in all (422
+         *     ``validation_failed`` on ``sourceUrls`` otherwise).
          */
         IdeaIn: {
             title: components["schemas"]["IdeaTitle"];
             note?: components["schemas"]["IdeaNote"] | null;
             url?: components["schemas"]["HttpsUrl"] | null;
+            /** Sourceurls */
+            sourceUrls?: components["schemas"]["HttpsUrl"][];
             pillar?: components["schemas"]["PillarId-Input"] | null;
             suggestedLane?: components["schemas"]["IdeaLane"] | null;
             /**
@@ -8303,6 +8342,8 @@ export interface components {
             buildSha: string;
         };
         TagSlug: components["schemas"]["blogwriter__domain__base__Slug__1"];
+        /** @enum {string} */
+        TechnicalFactKind: "command" | "flag" | "setting" | "portal-path" | "query" | "table" | "api" | "permission" | "file" | "value";
         TermText: string;
         Timestamp: string;
         Title: string;

@@ -11,7 +11,7 @@ from blogwriter.ai.ledger import Origin
 from blogwriter.ai.types import Sensitivity, Task
 from blogwriter.domain.articles import Article
 from blogwriter.domain.common import Finding
-from blogwriter.domain.research import Brief, BriefClaim
+from blogwriter.domain.research import Brief, BriefClaim, BriefTechnicalFact
 from blogwriter.domain.settings import Blocklist, EmployerPolicy
 from blogwriter.domain.stories import StoryEntry
 from blogwriter.domain.testing import (
@@ -212,6 +212,40 @@ async def test_unsupported_and_uncited_claims() -> None:
         ("claim-uncited", "warn"),
     ]
     assert len(runner.calls_for(Task.FACT_CHECK)) == 1  # nothing cited: nothing re-fetched
+
+
+async def test_the_sentence_after_a_snippet_maps_to_the_technical_fact_it_uses() -> None:
+    brief = sample_brief(
+        claims=BRIEF.claims,
+        technical_facts=[
+            BriefTechnicalFact(
+                id="tf-1",
+                kind="command",
+                identifier="Get-MgServicePrincipal",
+                purpose="Lists the service principals of the tenant.",
+                citation_id=SAMPLE_CITATION,
+            )
+        ],
+    )
+    runner = ScriptedModelRunner()
+    runner.add(
+        Task.FACT_CHECK,
+        mapped(
+            claim("c1", support="brief_fact", support_ref="tf-1"),
+            claim("c2", citations=(), support="brief_fact", support_ref="tf-9"),
+        ),
+    )
+    runner.add(Task.FACT_CHECK, SourceCheck(verdicts=[ClaimVerdict(id="c1", verdict="supported")]))
+    outcome = await check(runner, brief=brief)
+    # tf-1 backs the cited sentence; tf-9 is no fact of the brief.
+    assert codes(outcome.draft.findings) == ["claim-unsupported"]
+    mapping = runner.calls_for(Task.FACT_CHECK)[0].request
+    assert (
+        f"fact tf-1 [^{SAMPLE_CITATION}]: command `Get-MgServicePrincipal`: Lists the service "
+        "principals of the tenant."
+    ) in mapping.messages[0].text
+    assert "brief_fact" in mapping.system
+    assert outcome.draft.served_by[0].prompt_version == "factcheck-map.v2"
 
 
 async def test_an_unreachable_source_is_a_finding_without_a_verify_call() -> None:

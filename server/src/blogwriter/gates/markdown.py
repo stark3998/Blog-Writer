@@ -1,4 +1,5 @@
-"""What the gates read out of an article-dialect body: links, citations, diagrams, raw HTML.
+"""What the gates read out of an article-dialect body: links, citations, diagrams, code blocks,
+raw HTML.
 
 The publish parser's tokens decide what is a link (so links in code are never links), and
 spans are found in the token's source lines, so findings point at the body the editor shows.
@@ -21,11 +22,13 @@ from blogwriter.publish.parser import dialect_parser
 
 __all__ = [
     "CitationRef",
+    "CodeBlock",
     "Diagram",
     "HtmlFragment",
     "Link",
     "body_links",
     "citation_refs",
+    "code_blocks",
     "line_offsets",
     "mermaid_diagrams",
     "raw_html",
@@ -49,6 +52,18 @@ class CitationRef:
 
 @dataclass(frozen=True, slots=True)
 class Diagram:
+    source: str
+    start: int
+    end: int
+
+
+@dataclass(frozen=True, slots=True)
+class CodeBlock:
+    """A code block: its language (a fence's info string's first word, lowercased; ``""`` for an
+    untagged fence or an indented block), its content, and the span of its lines in the body
+    (fences included)."""
+
+    language: str
     source: str
     start: int
     end: int
@@ -164,6 +179,22 @@ def mermaid_diagrams(body: str) -> list[Diagram]:
             start, end = _line_span(offsets, body, token.map[0], token.map[1])
             diagrams.append(Diagram(source=token.content, start=start, end=end))
     return diagrams
+
+
+def code_blocks(body: str) -> list[CodeBlock]:
+    """Code blocks in document order, fenced and indented (the dialect lint only warns about
+    those), Mermaid diagrams aside."""
+    offsets = line_offsets(body)
+    blocks: list[CodeBlock] = []
+    for token in dialect_parser().parse(body, {}):
+        if token.type not in ("fence", "code_block") or token.map is None:
+            continue
+        language = info_language(token.info) if token.type == "fence" else ""
+        if language == MERMAID_LANGUAGE:
+            continue
+        start, end = _line_span(offsets, body, token.map[0], token.map[1])
+        blocks.append(CodeBlock(language=language, source=token.content, start=start, end=end))
+    return blocks
 
 
 @functools.cache

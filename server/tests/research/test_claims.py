@@ -5,14 +5,23 @@ from __future__ import annotations
 import pytest
 
 from blogwriter.domain.common import MAX_QUOTE_CHARS
-from blogwriter.domain.research import SearchQuery, SourceRef
+from blogwriter.domain.research import (
+    VERBATIM_RUN_CHARS,
+    BriefTechnicalFact,
+    SearchQuery,
+    SourceRef,
+    TechnicalFactKind,
+)
 from blogwriter.domain.testing import sample_document
 from blogwriter.research import audit_texts
 from blogwriter.research.audit import brief_texts, run_texts, scrub_run
 from blogwriter.research.claims import (
+    MAX_PAGE_FACTS,
     citation_id_for,
     clean_claim,
+    clean_identifier,
     clean_source_url,
+    clean_technical_facts,
     clip,
     clip_list,
     cut_quotes,
@@ -25,7 +34,7 @@ from blogwriter.research.claims import (
     strip_links,
     styled,
 )
-from blogwriter.research.testing import BLOCKED_TERM, blocklist_doc
+from blogwriter.research.testing import BLOCKED_TERM, blocklist_doc, technical_fact
 
 PASSAGE = (
     "The National Institute of Standards and Technology finalized SP 800-63-4 in 2025. It "
@@ -70,6 +79,13 @@ def test_domains_allowlists_and_citation_ids() -> None:
     assert source_domain("https://127.0.0.1/") is None
     assert is_allowlisted("pages.nist.gov", ["nist.gov"])
     assert not is_allowlisted("evilnist.gov", ["nist.gov"])
+    # A domain covers its subdomains, as web_search's allowed_domains filter does.
+    assert is_allowlisted("techcommunity.microsoft.com", ["microsoft.com"])
+    assert is_allowlisted("devblogs.microsoft.com", ["microsoft.com"])
+    assert not is_allowlisted("microsoft.com.example.net", ["microsoft.com"])
+    assert not is_allowlisted("microsoft.github.io", ["github.com"])
+    assert is_allowlisted("microsoft.github.io", ["microsoft.github.io"])
+    assert not is_allowlisted("contoso.github.io", ["microsoft.github.io"])
     cid = citation_id_for("https://pages.nist.gov/800-63-4/sp800-63b.html")
     assert cid.startswith("src-pages-nist-gov-")
     assert len(cid) == len("src-pages-nist-gov-") + 6
@@ -184,6 +200,153 @@ def test_quotes_are_verbatim_and_budgeted_per_source() -> None:
     assert cut_quotes([PASSAGE], PASSAGE, budget=20) == []
 
 
+# ---------------------------------------------------------------------------------------------
+# Technical facts
+# ---------------------------------------------------------------------------------------------
+
+TECH_PAGE = (
+    "Run the evaluation with a365 develop-mcp evaluate --server-url <server-url> and keep the "
+    "report next to the server's code. The --output-dir flag picks the folder for the HTML and "
+    "JSON reports, and --eval-engine none skips the scoring pass. Get-MgServicePrincipal lists "
+    "the identities, and Get-MgServicePrincipalAppRoleAssignment lists their app roles. Sign-ins "
+    "appear in the CloudAppEvents table of advanced hunting."
+)
+
+
+def test_technical_facts_keep_only_names_the_page_shows() -> None:
+    kept = clean_technical_facts(
+        [
+            technical_fact("command", "a365 develop-mcp evaluate", "Scores an MCP server."),
+            technical_fact("flag", "`--server-url`", "The endpoint of the server to score."),
+            technical_fact("flag", "--server", "A flag the page never shows on its own."),
+            technical_fact("flag", "--auth-token", "Invented: the page never shows it."),
+            technical_fact("command", "Get-MgServicePrincipal", "Lists service principals."),
+            technical_fact("command", "Get-MgUser", "Not on the page, only a longer cmdlet."),
+            technical_fact("table", "CloudAppEvents", "Advanced hunting table with sign-ins."),
+            technical_fact("table", "CloudAppEvents", "The same table again."),
+            technical_fact("api", "https://graph.microsoft.com/v1.0/users", "A full URL."),
+            technical_fact("value", "x", "Too short to be a name."),
+            technical_fact("flag", "--output-dir", "x"),
+        ],
+        TECH_PAGE,
+    )
+    assert [(fact.kind, fact.identifier) for fact in kept] == [
+        ("command", "a365 develop-mcp evaluate"),
+        ("flag", "--server-url"),
+        ("command", "Get-MgServicePrincipal"),
+        ("table", "CloudAppEvents"),
+    ]
+    assert kept[1].purpose == "The endpoint of the server to score."
+
+
+def test_a_technical_fact_needs_a_paraphrased_purpose() -> None:
+    copied = (
+        "The --output-dir flag picks the folder for the HTML and JSON reports, and --eval-engine"
+    )
+    assert clean_technical_facts([technical_fact("flag", "--output-dir", copied)], TECH_PAGE) == []
+    own = clean_technical_facts(
+        [technical_fact("flag", "--output-dir", "Where the reports go. See https://x.example/a")],
+        TECH_PAGE,
+    )
+    assert [(fact.identifier, fact.purpose) for fact in own] == [
+        ("--output-dir", "Where the reports go. See")
+    ]
+
+
+def test_a_copied_purpose_is_refused_even_when_its_name_splits_it() -> None:
+    # Both sides of the name are under 40 characters: cutting the name out would hide the copy.
+    sentence = (
+        "Reports go to the folder you pick, and --output-dir changes that folder for later runs."
+    )
+    left, right = sentence.split("--output-dir")
+    assert max(len(left), len(right)) < VERBATIM_RUN_CHARS
+    page = f"Intro to the tool. {sentence} Then the scoring engine runs."
+    assert clean_technical_facts([technical_fact("flag", "--output-dir", sentence)], page) == []
+    # A long name in a paraphrase does not make it look copied.
+    name = "Get-MgServicePrincipalAppRoleAssignment"
+    paraphrase = f"{name} lists the app roles granted to one service principal."
+    kept = clean_technical_facts([technical_fact("command", name, paraphrase)], TECH_PAGE)
+    assert [(fact.identifier, fact.purpose) for fact in kept] == [(name, paraphrase)]
+
+
+def test_identifiers_share_the_verbatim_budget_and_the_fact_limit() -> None:
+    facts = [
+        technical_fact("command", "Get-MgServicePrincipalAppRoleAssignment", "Lists app roles."),
+        technical_fact("command", "a365 develop-mcp evaluate", "Scores an MCP server."),
+        technical_fact("flag", "--eval-engine", "Picks the scoring engine."),
+    ]
+    budgeted = clean_technical_facts(facts, TECH_PAGE, budget=60)
+    # 39 + 25 is over 60: the second is skipped, the third still fits.
+    assert [fact.identifier for fact in budgeted] == [
+        "Get-MgServicePrincipalAppRoleAssignment",
+        "--eval-engine",
+    ]
+    assert sum(len(fact.identifier) for fact in budgeted) <= 60
+    many = [technical_fact("table", "CloudAppEvents", "Hunting table.")] + [
+        technical_fact("flag", flag, "A flag the page shows.")
+        for flag in ("--server-url", "--output-dir", "--eval-engine")
+    ]
+    assert len(clean_technical_facts(many, TECH_PAGE, limit=2)) == 2
+    assert MAX_PAGE_FACTS == 10
+
+
+def test_clean_identifier() -> None:
+    assert clean_identifier("  `a365   develop-mcp evaluate` ") == "a365 develop-mcp evaluate"
+    assert clean_identifier('"policy.yaml"') == "policy.yaml"
+    assert clean_identifier("x" * 101) is None
+    assert clean_identifier("https://graph.microsoft.com/v1.0/users") is None
+    assert clean_identifier("/v1.0/servicePrincipals/{id}") == "/v1.0/servicePrincipals/{id}"
+
+
+@pytest.mark.parametrize(
+    ("identifier", "kind"),
+    [
+        ("Plan the attribute mapping before you migrate applications", "value"),
+        ("To review agent identities, run az ad agent-identity list with", "command"),
+        ("Scores the server and writes a report.", "command"),
+        ("Run it. Then read the report", "value"),
+        ("az ad sp create-for-rbac --name x --role y --scopes z", "command"),
+    ],
+)
+def test_a_sentence_is_never_an_identifier(identifier: str, kind: TechnicalFactKind) -> None:
+    assert clean_identifier(identifier, kind) is None
+    page = f"Intro. {identifier} Outro."
+    assert clean_technical_facts([technical_fact(kind, identifier, "Advice on order.")], page) == []
+
+
+@pytest.mark.parametrize(
+    ("identifier", "kind"),
+    [
+        ("az ad sp list", "command"),
+        ("Require multifactor authentication for admins", "setting"),
+        ("Allow users to remember multifactor authentication on devices they trust", "setting"),
+        ("Identity > Applications > Enterprise applications > All applications", "portal-path"),
+        ("summarize count() by AccountObjectId", "query"),
+        ("Not configured", "value"),
+    ],
+)
+def test_names_and_labels_stay_identifiers(identifier: str, kind: TechnicalFactKind) -> None:
+    assert clean_identifier(identifier, kind) == identifier
+
+
+def test_a_purpose_names_no_code_the_page_does_not_show() -> None:
+    def kept(purpose: str) -> list[str]:
+        facts = [technical_fact("command", "a365 develop-mcp evaluate", purpose)]
+        return [fact.purpose for fact in clean_technical_facts(facts, TECH_PAGE)]
+
+    assert kept("Scores one server; add --fail-on-warning to break the build.") == []
+    assert kept("Scores one server; pair it with Get-MgUser for owners.") == []
+    assert kept("Scores one server; then call /v1.0/servers/{id}/scores.") == []
+    assert kept("Scores one server; -Strict makes it fail.") == []
+    # Names the page shows (any case), and words that only look like code, are fine.
+    assert kept("Scores one server; --OUTPUT-DIR picks where the reports go.") == [
+        "Scores one server; --OUTPUT-DIR picks where the reports go."
+    ]
+    assert kept("Scores one server for Read-Only, Multi-Factor setups.") == [
+        "Scores one server for Read-Only, Multi-Factor setups."
+    ]
+
+
 def test_whitespace_differences_do_not_hide_a_verbatim_quote() -> None:
     passage = "Tokens issued to agents\nlast one hour."
     assert cut_quotes(["Tokens issued to agents last one hour."], passage) == [
@@ -273,6 +436,20 @@ def test_run_and_brief_texts_cover_everything_sent_or_received() -> None:
     assert {"counter", "seed", "angle", "What changed and why it matters."} <= set(
         brief_texts(brief)
     )
+    with_facts = brief.model_copy(
+        update={
+            "technical_facts": [
+                BriefTechnicalFact(
+                    id="tf-1",
+                    kind="flag",
+                    identifier="--server-url",
+                    purpose="The endpoint to score.",
+                    citation_id="src-a-000001",
+                )
+            ]
+        }
+    )
+    assert {"--server-url", "The endpoint to score."} <= set(brief_texts(with_facts))
 
 
 def test_scrub_removes_only_what_hits() -> None:

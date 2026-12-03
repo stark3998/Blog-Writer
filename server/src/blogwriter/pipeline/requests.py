@@ -76,6 +76,13 @@ _CHECK_HINTS: Final = {
     ),
 }
 """What the reviser reads for a dialect error whose fix is not "fix the construct"."""
+_SNIPPET_HINT: Final = (
+    "in a code block is not in the brief's technical facts or the author's material. Use the "
+    "name a technical fact gives, or describe that step in prose instead of code"
+)
+"""What the reviser reads for a name in code nothing supports (``unsupported-snippet-token``)."""
+_MAX_SNIPPET_CHECKS: Final = 20
+"""Unsupported names listed for the reviser at most (the first of each)."""
 
 
 # --------------------------------------------------------------------------------------------
@@ -87,10 +94,16 @@ def _bullets(items: Iterable[str]) -> list[str]:
     return [f"- {item}" for item in items if item.strip()]
 
 
+def _code_name(identifier: str) -> str:
+    """An identifier shown in backticks (a backtick inside it would end them early)."""
+    return identifier.replace("`", "'")
+
+
 def render_brief(brief: Brief | None) -> str:
-    """The research brief as the models read it: claims, statistics, short quotes and the
-    sources to cite by id. No URLs (the pipeline writes the footnotes itself). ``None`` (an
-    article the owner wrote without research) says so."""
+    """The research brief as the models read it: claims, statistics, technical facts (the
+    names code snippets may use), short quotes and the sources to cite by id. No URLs (the
+    pipeline writes the footnotes itself). ``None`` (an article the owner wrote without
+    research) says so."""
     if brief is None:
         return fenced(
             "brief",
@@ -123,6 +136,18 @@ def render_brief(brief: Brief | None) -> str:
             lines.append(
                 f"- [{claim.id}] {claim.text} -> [^{claim.citation_id}] ({claim.status}{note})"
             )
+    if brief.technical_facts:
+        lines += [
+            "",
+            "Technical facts: commands, flags, settings, queries, endpoints and names exactly as "
+            "the sources spell them, the only ones code snippets may use (cite the source after "
+            "the snippet):",
+        ]
+        lines += [
+            f"- [{fact.id}] {fact.kind} `{_code_name(fact.identifier)}`: {fact.purpose} "
+            f"-> [^{fact.citation_id}]"
+            for fact in brief.technical_facts
+        ]
     if brief.quotes:
         lines += ["", "Verbatim quotes (at most 200 characters per source across the article):"]
         lines += [
@@ -447,7 +472,12 @@ class SlopNote:
 
 
 def _checks_text(
-    *, words: int, pack: FormatPack, errors: Sequence[LintIssue], slop: Sequence[SlopNote]
+    *,
+    words: int,
+    pack: FormatPack,
+    errors: Sequence[LintIssue],
+    slop: Sequence[SlopNote],
+    snippets: Sequence[str] = (),
 ) -> str | None:
     lines: list[str] = []
     if words < pack.min_words:
@@ -468,6 +498,8 @@ def _checks_text(
             lines.append(f"- Markdown dialect error {error.code}{where}: fix the construct.")
     for note in slop:
         lines.append(f'- {note.code}: {note.message} At: "{note.excerpt}"')
+    for token in list(dict.fromkeys(snippets))[:_MAX_SNIPPET_CHECKS]:
+        lines.append(f"- unsupported-snippet-token: `{_code_name(token)}` {_SNIPPET_HINT}.")
     return fenced("checks", "\n".join(lines)) if lines else None
 
 
@@ -499,10 +531,12 @@ def revise_request(
     errors: Sequence[LintIssue] = (),
     slop: Sequence[SlopNote] = (),
     links: LinkTargets | None = None,
+    snippets: Sequence[str] = (),
 ) -> Request:
     """REVISE in the critique loop: the cached prefix, then the site's live articles and hubs
     to link (``links``, when there are any), the plan, the draft, the critic's notes and the
-    automatic checks."""
+    automatic checks (``snippets``: names in code that nothing in the material supports, gate
+    2's ``unsupported-snippet-token``)."""
     tail = [
         TextPart(
             _assignment(pack, pillar, title=title, citation_ids=[c.id for c in brief.citations])
@@ -517,7 +551,7 @@ def revise_request(
     tail.append(TextPart(fenced("draft", draft)))
     if critique is not None:
         tail.append(TextPart(_critique_text(critique)))
-    checks = _checks_text(words=words, pack=pack, errors=errors, slop=slop)
+    checks = _checks_text(words=words, pack=pack, errors=errors, slop=slop, snippets=snippets)
     if checks is not None:
         tail.append(TextPart(checks))
     tail.append(

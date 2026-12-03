@@ -58,6 +58,36 @@
     }
   ],
   "quotes": [],
+  "technicalFacts": [
+    {
+      "id": "tf-1",
+      "kind": "command",
+      "identifier": "az ad agent-identity list",
+      "purpose": "Lists the agent identities that one blueprint created.",
+      "citationId": "src-learn-microsoft-com-4bbd2b"
+    },
+    {
+      "id": "tf-2",
+      "kind": "flag",
+      "identifier": "--blueprint",
+      "purpose": "Names the blueprint to list from.",
+      "citationId": "src-learn-microsoft-com-4bbd2b"
+    },
+    {
+      "id": "tf-3",
+      "kind": "flag",
+      "identifier": "--output",
+      "purpose": "Chooses how the list is printed.",
+      "citationId": "src-learn-microsoft-com-4bbd2b"
+    },
+    {
+      "id": "tf-4",
+      "kind": "table",
+      "identifier": "AADSignInEventsBeta",
+      "purpose": "Hunting table with agent sign-ins.",
+      "citationId": "src-learn-microsoft-com-4bbd2b"
+    }
+  ],
   "citations": [
     {
       "id": "src-learn-microsoft-com-4bbd2b",

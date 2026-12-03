@@ -4,14 +4,16 @@
 thing :func:`blogwriter.gates.run.run_gates` does): dialect lint and standards ids (gate 5),
 links, tracking parameters, raw HTML, clearance and policy (gate 7), owner signal (gate 6),
 the blocklist and forbidden topics (gate 3), the verbatim budget, slop, specifics and, before a
-first publish, the overlap with live articles (gate 4; :mod:`blogwriter.publish.overlap`) and
-the citations the brief must have (gate 2). Its ``blocklist_hit`` ends the model work of the
-run. Gates 5 and 7 judge links to the site's articles the same way: each must name a live
-article (``GateInputs.live_slugs``).
+first publish, the overlap with live articles (gate 4; :mod:`blogwriter.publish.overlap`), and
+the citations the brief must have and the names in code that nothing supports (gate 2;
+:mod:`blogwriter.gates.snippets`). Its ``blocklist_hit`` ends the model work of the run. Gates
+5 and 7 judge links to the site's articles the same way: each must name a live article
+(``GateInputs.live_slugs``).
 
 :func:`lint_text` is the same set minus what needs documents beyond the article (blocklist,
-owner signal, clearance, policy, the live articles the overlap check compares), for
-``POST /api/gates/lint`` (which reads the live slugs).
+owner signal, clearance, policy, the live articles the overlap check compares, the owner
+material the snippet check also accepts), for ``POST /api/gates/lint`` (which reads the live
+slugs).
 """
 
 from __future__ import annotations
@@ -41,6 +43,7 @@ from blogwriter.gates.ownersignal import owner_signal_findings
 from blogwriter.gates.results import GateDraft
 from blogwriter.gates.settings import gates_settings
 from blogwriter.gates.slop import TextMeasure
+from blogwriter.gates.snippets import owner_texts, snippet_findings
 from blogwriter.publish.overlap import overlap_findings
 
 __all__ = ["DeterministicChecks", "deterministic_checks", "lint_text"]
@@ -99,9 +102,15 @@ def deterministic_checks(
         *slop_budget_findings(found_slop, counts),
         *overlap_findings(article, inputs.live_articles),
     ]
+    snippets = snippet_findings(
+        body,
+        brief=inputs.brief,
+        owner=owner_texts(inputs.stories, inputs.povs, inputs.interviews),
+        blocklist=inputs.blocklist,
+    )
     drafts = {
         GateName.FACT_CHECK: GateDraft.of(
-            GateName.FACT_CHECK, citation_findings(body, citation_ids)
+            GateName.FACT_CHECK, [*citation_findings(body, citation_ids), *snippets]
         ),
         GateName.CONFIDENTIALITY: GateDraft.of(GateName.CONFIDENTIALITY, confidentiality),
         GateName.ORIGINALITY: GateDraft.of(GateName.ORIGINALITY, originality),

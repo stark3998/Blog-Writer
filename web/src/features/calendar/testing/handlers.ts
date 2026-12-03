@@ -317,6 +317,7 @@ export function calendarServer(options: CalendarServerOptions = {}): CalendarSer
         title: body.title,
         note: body.note ?? null,
         url: body.url ?? null,
+        sourceUrls: body.sourceUrls ?? [],
         pillar: body.pillar ?? null,
         suggestedLane: body.suggestedLane ?? null,
         timeSensitive: body.timeSensitive,

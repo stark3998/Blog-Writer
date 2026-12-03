@@ -13,12 +13,15 @@ from blogwriter.domain.settings import EmployerPolicy, PillarSettings
 from blogwriter.domain.testing import SAMPLE_NOW, sample_document
 from blogwriter.gates.document import prepare_text
 from blogwriter.gates.outbound import (
+    SHARED_HOSTS,
     allowed_domains,
+    allowed_repositories,
     clearance_findings,
     clearance_required,
     host_allowed,
     link_findings,
     policy_findings,
+    repository_of,
 )
 from blogwriter.gates.testing import SAMPLE_META, sample_brief, usable_story
 
@@ -148,8 +151,82 @@ def test_domains_cover_subdomains_only_on_label_boundaries() -> None:
     assert "learn.microsoft.com" in domains
     assert host_allowed("LEARN.microsoft.com.", domains)
     assert host_allowed("sub.learn.microsoft.com", domains)
-    assert not host_allowed("evillearn.microsoft.com", domains)
+    assert not host_allowed("evilopenid.net", domains)
+    assert not host_allowed("evilmicrosoft.com", domains)
+    assert not host_allowed("learn.microsoft.com.example.net", domains)
+    # The identity allowlist names microsoft.com, which covers every Microsoft subdomain.
+    assert host_allowed("devblogs.microsoft.com", domains)
+    assert not host_allowed("microsoft.github.io.example.net", domains)
     assert allowed_domains(pillar=None, pillars=PILLARS, brief=None, site_host=None) == frozenset()
+
+
+def github_check(body: str, *, citations: Sequence[Citation] = ()) -> list[Finding]:
+    """Gate 7 for the identity pillar, whose default allowlist names github.com."""
+    brief = sample_brief(citations=list(citations), quotes=[])
+    return link_findings(
+        prepare_text(SAMPLE_META, body), pillars=PILLARS, brief=brief, site_host=SITE
+    )
+
+
+REPO = "https://github.com/microsoft/agent-governance-toolkit"
+
+
+def test_a_shared_code_host_is_never_a_whole_allowed_domain() -> None:
+    identity = PILLARS.get(SAMPLE_META.pillar or "")
+    assert identity is not None
+    assert "github.com" in identity.research_domains  # GitHub sources are trusted for research
+    cited = Citation(
+        id="src-github-agt",
+        url=f"{REPO}/blob/main/README.md",
+        title="Agent governance toolkit",
+        domain="github.com",
+        allowlisted=True,
+    )
+    allowed = (
+        f"See [the toolkit]({REPO}), [its policy file]({REPO}/blob/main/policy.yaml), "
+        "[the same repo](https://GitHub.com/Microsoft/Agent-Governance-Toolkit.git) and "
+        "[GitHub's docs](https://docs.github.com/en/actions)."
+    )
+    assert github_check(allowed, citations=[cited]) == []
+    refused = [
+        "Install [this fork](https://github.com/micros0ft/agent-governance-toolkit).",
+        "Use [a lookalike](https://github.com/microsoft/agent-governance-tool).",
+        "Read [a gist](https://gist.github.com/someone/0123456789abcdef).",
+        "See [GitHub](https://github.com/).",
+    ]
+    for body in refused:
+        findings = github_check(body, citations=[cited])
+        assert codes(findings) == ["outbound-domain"], body
+        assert not findings[0].overridable
+    # Without a cited repository, no repository on the shared host may be linked, even though
+    # the allowlist names github.com and a citation's domain is github.com.
+    assert codes(github_check(f"See [the toolkit]({REPO}).")) == ["outbound-domain"]
+    uncited = cited.model_copy(update={"allowlisted": False})
+    assert codes(github_check(f"See [the toolkit]({REPO}).", citations=[uncited])) == [
+        "outbound-domain"
+    ]
+
+
+def test_shared_hosts_scope_links_to_cited_repositories() -> None:
+    assert {"github.com", "gist.github.com"} <= SHARED_HOSTS
+    assert repository_of(f"{REPO}/tree/main/docs?x=1#top") == (
+        "github.com/microsoft/agent-governance-toolkit"
+    )
+    assert repository_of("https://github.com/Microsoft/Repo.git") == "github.com/microsoft/repo"
+    assert repository_of("https://github.com/") is None
+    assert repository_of("https://learn.microsoft.com/a/b") is None
+    owner_page = Citation(
+        id="src-github-microsoft",
+        url="https://github.com/microsoft",
+        title="Microsoft on GitHub",
+        domain="github.com",
+        allowlisted=True,
+    )
+    brief = sample_brief(citations=[owner_page], quotes=[])
+    # A cited owner page allows that owner's repositories.
+    assert allowed_repositories(brief) == frozenset({"github.com/microsoft"})
+    assert github_check(f"See [it]({REPO}).", citations=[owner_page]) == []
+    assert allowed_repositories(None) == frozenset()
 
 
 def article(**fields: object) -> Article:

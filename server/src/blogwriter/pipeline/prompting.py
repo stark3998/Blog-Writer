@@ -8,7 +8,10 @@ on an older draft still names the exact text: ``draft.v1`` and ``revise.v1`` for
 that the brief does not cite; ``draft.v2`` and ``revise.v2`` add links to the site's live
 articles (``<site_links>``); ``outline.v3``, ``draft.v3`` and ``revise.v3`` draw the diagram for
 a phone (``flowchart TD``, at most about 8 nodes and 2 side by side, labels of at most 4 words)
-and open it with ``accTitle``/``accDescr``, the image's alt text and caption.
+and open it with ``accTitle``/``accDescr``, the image's alt text and caption; ``outline.v4``,
+``draft.v4`` and ``revise.v4`` compose code and configuration snippets from the brief's
+technical facts (placeholder values, the citation after each snippet, several for a format that
+asks for code), never with a command, flag, table or setting the material does not name.
 
 Untrusted or owner-supplied text never goes into a system prompt: it travels in the user turn,
 inside a delimited section (:func:`fenced`) that the system prompt declares to be data. A copy of
@@ -37,10 +40,10 @@ __all__ = [
 ]
 
 INTERVIEW: Final = "interview.v1"
-OUTLINE: Final = "outline.v3"
-DRAFT: Final = "draft.v3"
+OUTLINE: Final = "outline.v4"
+DRAFT: Final = "draft.v4"
 CRITIQUE: Final = "critique.v1"
-REVISE: Final = "revise.v3"
+REVISE: Final = "revise.v4"
 SELECTION: Final = "selection.v1"
 PROMPT_NAMES: Final = (INTERVIEW, OUTLINE, DRAFT, CRITIQUE, REVISE, SELECTION)
 

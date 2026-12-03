@@ -18,6 +18,8 @@ from blogwriter.research.testing import (
     ALLOW_URL,
     BLOCKED_TERM,
     OPEN_URL,
+    PASSAGE_TEXT,
+    TECH_PASSAGE,
     brief_reply,
     extraction,
     new_run,
@@ -26,6 +28,7 @@ from blogwriter.research.testing import (
     run_research,
     save_blocklist,
     script_happy_path,
+    technical_fact,
     verify_reply,
 )
 
@@ -166,10 +169,35 @@ async def test_verification_rules_are_enforced_in_code() -> None:
 
 async def test_golden_brief() -> None:
     ai = ScriptedModelRunner()
-    services = research_services(fetcher=page_fetcher(), ai=ai)
+    services = research_services(
+        fetcher=page_fetcher({ALLOW_URL: TECH_PASSAGE, OPEN_URL: PASSAGE_TEXT}), ai=ai
+    )
     await save_blocklist(services.store, BLOCKED_TERM)
     script_happy_path(
         ai,
+        extracted=[
+            extraction(
+                ["Each agent identity is created from a blueprint that holds shared credentials."],
+                technical_facts=[
+                    technical_fact(
+                        "command",
+                        "az ad agent-identity list",
+                        "Lists the agent identities that one blueprint created.",
+                    ),
+                    technical_fact("flag", "--blueprint", "Names the blueprint to list from."),
+                    technical_fact("flag", "--output", "Chooses how the list is printed."),
+                    technical_fact(
+                        "table", "AADSignInEventsBeta", "Hunting table with agent sign-ins."
+                    ),
+                    # Not on the page: never kept.
+                    technical_fact("flag", "--include-disabled", "Also lists disabled ones."),
+                ],
+            ),
+            extraction(
+                ["Most surveyed teams run their agents under one shared service principal."],
+                publisher="Example",
+            ),
+        ],
         brief=brief_reply(
             ("Entra keeps agent identities apart from app registrations.", [ALLOW_CITE]),
             ("Most teams still share one service principal across agents.", ["cl-2"]),
@@ -186,3 +214,9 @@ async def test_golden_brief() -> None:
         path.write_text(json.dumps(actual, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     assert actual == json.loads(path.read_text(encoding="utf-8"))
     assert ai.pending(Task.SYNTHESIS) == 0
+    assert [(fact["kind"], fact["identifier"]) for fact in actual["technicalFacts"]] == [
+        ("command", "az ad agent-identity list"),
+        ("flag", "--blueprint"),
+        ("flag", "--output"),
+        ("table", "AADSignInEventsBeta"),
+    ]

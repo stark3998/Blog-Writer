@@ -14,6 +14,8 @@ Public API::
     await save_report(store, article_id, report, now=..., embedding=...)
     lint_text(meta, body, brief=..., catalog=..., pillars=..., slop=...)
     validate_standard_ids(text, catalog)
+    unsupported_snippet_tokens(body, brief=..., owner=owner_texts(stories, povs, interviews))
+    snippet_findings(body, brief=..., owner=..., blocklist=...)  # unsupported-snippet-token
     GatesLifecycle()                               # startup: app.state.slop = SlopDetectors()
 
 Wiring: ``get_router()``, ``register_jobs(registry)``, ``schedule_entries(cadence)``,
@@ -41,6 +43,12 @@ from blogwriter.gates.run import (
 from blogwriter.gates.schedule import schedule_entries
 from blogwriter.gates.settings import GatesSettings, gates_settings
 from blogwriter.gates.slop import SLOP_CODES, SlopDetectors
+from blogwriter.gates.snippets import (
+    SnippetToken,
+    owner_texts,
+    snippet_findings,
+    unsupported_snippet_tokens,
+)
 from blogwriter.gates.standards import validate_standard_ids
 
 __all__ = [
@@ -54,14 +62,18 @@ __all__ = [
     "GatesSettings",
     "GatesView",
     "SlopDetectors",
+    "SnippetToken",
     "gates_settings",
     "gates_view",
     "get_router",
     "lint_text",
+    "owner_texts",
     "register_jobs",
     "run_gates",
     "run_gates_detailed",
     "save_report",
     "schedule_entries",
+    "snippet_findings",
+    "unsupported_snippet_tokens",
     "validate_standard_ids",
 ]

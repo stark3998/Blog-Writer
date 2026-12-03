@@ -5,16 +5,29 @@ Clients never send whole documents: these models carry the owner-editable fields
 
 from __future__ import annotations
 
-from typing import Annotated, Literal, Self
+from typing import Annotated, Final, Literal, Self
 
-from pydantic import AfterValidator, Field, StringConstraints, model_validator
+from pydantic import (
+    AfterValidator,
+    Field,
+    StringConstraints,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from blogwriter.domain.api import ApiModel
 from blogwriter.domain.base import HttpsUrl, Slug, Timestamp
 from blogwriter.domain.posts import Lane
-from blogwriter.domain.signals import FORMAT_ID_PATTERN, SourceType
+from blogwriter.domain.signals import (
+    FORMAT_ID_PATTERN,
+    MAX_IDEA_SOURCES,
+    SourceType,
+    dedupe_source_urls,
+)
 
 __all__ = [
+    "SOURCE_URLS_MESSAGE",
     "DiscoverIn",
     "DiscoverOut",
     "DiscoveredFeedOut",
@@ -24,6 +37,8 @@ __all__ = [
     "IdeaTransitionIn",
     "SourceIn",
 ]
+
+SOURCE_URLS_MESSAGE: Final = f"Up to {MAX_IDEA_SOURCES} links in all, counting the idea's link."
 
 type IdeaLane = Lane | Literal["flagship"]
 type PillarId = Annotated[Slug, Field(max_length=40)]
@@ -83,14 +98,30 @@ class DiscoverOut(ApiModel):
 
 
 class IdeaIn(ApiModel):
-    """Quick capture (origin ``quick_capture``)."""
+    """Quick capture (origin ``quick_capture``).
+
+    ``sourceUrls``: more links for the article's research (https). Repeats and the ``url``
+    itself are dropped; with ``url`` at most ``MAX_IDEA_SOURCES`` (10) in all (422
+    ``validation_failed`` on ``sourceUrls`` otherwise).
+    """
 
     title: IdeaTitle
     note: IdeaNote | None = None
     url: HttpsUrl | None = None
+    source_urls: list[HttpsUrl] = Field(default_factory=list[str], max_length=MAX_IDEA_SOURCES)
     pillar: PillarId | None = None
     suggested_lane: IdeaLane | None = None
     time_sensitive: bool = False
+
+    @field_validator("source_urls")
+    @classmethod
+    def _sources_fit(cls, value: list[str], info: ValidationInfo) -> list[str]:
+        url = info.data.get("url")
+        first = url if isinstance(url, str) else None
+        kept = dedupe_source_urls(first, value)
+        if (first is not None) + len(kept) > MAX_IDEA_SOURCES:
+            raise ValueError(SOURCE_URLS_MESSAGE)
+        return kept
 
 
 class RepurposeIn(ApiModel):
@@ -102,10 +133,16 @@ class RepurposeIn(ApiModel):
 
 
 class IdeaEditIn(ApiModel):
-    """An owner edit: fields left out stay as they are; ``null`` clears an optional field."""
+    """An owner edit: fields left out stay as they are; ``null`` clears an optional field.
+
+    ``sourceUrls`` replaces the idea's extra links (``null`` or ``[]`` clears them): repeats and
+    the idea's ``url`` are dropped, and with ``url`` at most ``MAX_IDEA_SOURCES`` (10) in all
+    (the route checks the total, 422 ``validation_failed`` on ``sourceUrls``).
+    """
 
     title: IdeaTitle | None = None
     note: IdeaNote | None = None
+    source_urls: list[HttpsUrl] | None = Field(default=None, max_length=MAX_IDEA_SOURCES)
     pillar: PillarId | None = None
     suggested_lane: IdeaLane | None = None
     suggested_format: (

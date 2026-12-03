@@ -43,7 +43,12 @@
           "atlas.mitre.org",
           "learn.microsoft.com",
           "arxiv.org",
-          "cisa.gov"
+          "cisa.gov",
+          "techcommunity.microsoft.com",
+          "microsoft.com",
+          "devblogs.microsoft.com",
+          "microsoft.github.io",
+          "github.com"
         ],
         "targetShare": 0.33
       },
@@ -96,7 +101,11 @@
           "openid.net",
           "pages.nist.gov",
           "developer.okta.com",
-          "help.okta.com"
+          "help.okta.com",
+          "microsoft.com",
+          "devblogs.microsoft.com",
+          "microsoft.github.io",
+          "github.com"
         ],
         "targetShare": 0.33
       },
@@ -186,7 +195,7 @@
         "mustContain": [
           "a Mermaid flow",
           "a threat model",
-          "config or code",
+          "three or more code or config snippets (CLI, KQL, PowerShell or Graph, JSON or YAML) built from the brief's technical facts, when the brief has any",
           "pitfalls"
         ],
         "ownerInput": "micro_interview",

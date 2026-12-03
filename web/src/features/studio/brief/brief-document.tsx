@@ -33,6 +33,7 @@ import {
   citationUse,
   problemsByField,
   statSupport,
+  TECHNICAL_FACT_KIND_LABEL,
   type Brief,
   type BriefClaim,
   type BriefEditIn,
@@ -45,7 +46,16 @@ import { ItemsEditor, type EditItem } from './items-editor';
 import { sourcesRead } from './run-history';
 
 /** The parts of a brief the owner edits, one at a time. */
-type SectionId = 'summary' | 'findings' | 'counterpoints' | 'openQuestions' | 'angles' | 'hookSeeds' | 'sources' | 'claims';
+type SectionId =
+  | 'summary'
+  | 'findings'
+  | 'counterpoints'
+  | 'openQuestions'
+  | 'angles'
+  | 'hookSeeds'
+  | 'sources'
+  | 'claims'
+  | 'technicalFacts';
 
 /** `BriefEditIn` limits (W-A5). */
 const LIMITS = {
@@ -85,6 +95,7 @@ function sectionText(brief: Brief, section: SectionId): string | undefined {
       return (brief.hookSeeds ?? []).join('\n\n');
     case 'sources':
     case 'claims':
+    case 'technicalFacts':
       return undefined;
   }
 }
@@ -98,6 +109,7 @@ const SECTION_SUBJECT: Readonly<Record<SectionId, string>> = {
   hookSeeds: 'The hook ideas',
   sources: 'The brief',
   claims: 'The brief',
+  technicalFacts: 'The brief',
 };
 
 function SectionHeading({
@@ -549,6 +561,76 @@ function ClaimsSection({ brief, citations, busy, saving, save }: SectionProps) {
   );
 }
 
+/**
+ * The commands, flags, settings, queries and names the research found, each exactly as its source
+ * spells it. The draft builds its code snippets from these alone (gate 2 flags any other name in
+ * code), so the owner removes one that looks wrong rather than editing it.
+ */
+function TechnicalFactsSection({ brief, citations, busy, saving, save }: SectionProps) {
+  const headingId = useId();
+  const triggerId = useId();
+  const facts = brief.technicalFacts ?? [];
+  if (facts.length === 0) return null;
+  return (
+    <section aria-labelledby={headingId}>
+      <Collapsible>
+        <h3 id={headingId} className="text-lg font-semibold text-ink">
+          <CollapsibleTrigger
+            id={triggerId}
+            className="group inline-flex items-center gap-2 rounded-sm text-left hover:text-ink-muted"
+          >
+            Technical facts
+            <span className="font-normal tabular-nums text-ink-subtle">{facts.length}</span>
+            <ChevronDown aria-hidden="true" className="size-4 transition-transform group-data-[state=open]:rotate-180" />
+          </CollapsibleTrigger>
+        </h3>
+        <p className="mt-1 max-w-measure text-sm text-ink-muted">
+          The commands, flags, settings and names the draft may use in code, each as its source spells it. Remove one
+          that looks wrong.
+        </p>
+        <CollapsibleContent>
+          <ul className="mt-3 divide-y divide-line border-y border-line">
+            {facts.map((fact) => {
+              const citation = citations.get(fact.citationId);
+              return (
+                <li key={fact.id} className="flex items-start gap-3 py-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="flex flex-wrap items-center gap-2">
+                      <Badge variant="outline">{TECHNICAL_FACT_KIND_LABEL[fact.kind]}</Badge>
+                      <code className="break-all font-mono text-sm text-ink">{fact.identifier}</code>
+                    </p>
+                    <p className="mt-1 text-ink-muted">{fact.purpose}</p>
+                    {citation ? <CitationChip citation={citation} className="mt-1" /> : null}
+                  </div>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    disabled={busy || saving}
+                    aria-label={`Remove the ${TECHNICAL_FACT_KIND_LABEL[fact.kind].toLowerCase()} ${fact.identifier}`}
+                    onClick={() => {
+                      save(
+                        'technicalFacts',
+                        { removeTechnicalFactIds: [fact.id] },
+                        {
+                          onSaved: () => {
+                            document.getElementById(triggerId)?.focus();
+                          },
+                        },
+                      );
+                    }}
+                  >
+                    <Trash2 aria-hidden="true" />
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        </CollapsibleContent>
+      </Collapsible>
+    </section>
+  );
+}
+
 function SourcesSection({
   brief,
   run,
@@ -648,8 +730,8 @@ function SourcesSection({
           <AlertDialogHeader>
             <AlertDialogTitle>{`Remove ${String(count)} ${count === 1 ? 'source' : 'sources'} from the brief?`}</AlertDialogTitle>
             <AlertDialogDescription>
-              Their claims and quotes go too, and numbers that rest only on them disappear. Findings keep their words but
-              lose these citations. This can’t be undone; a new research run can find them again.
+              Their claims, quotes and technical facts go too, and numbers that rest only on them disappear. Findings keep
+              their words but lose these citations. This can’t be undone; a new research run can find them again.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -698,9 +780,9 @@ export interface BriefDocumentProps {
 
 /**
  * A research brief: summary, cited findings, numbers with the two-source marker, counterpoints,
- * open questions, angles, hook ideas, claims and quotes, and its sources. The owner edits the
- * summaries and removes items (never adds quotes or citations, W-A5); every save sends the
- * brief's etag, and a 412 opens the conflict dialog with both versions.
+ * open questions, angles, hook ideas, technical facts, claims and quotes, and its sources. The
+ * owner edits the summaries and removes items (never adds quotes, technical facts or citations,
+ * W-A5); every save sends the brief's etag, and a 412 opens the conflict dialog with both versions.
  */
 export function BriefDocument({ brief, etag, linked, linkNote, run, onReload, onAddSources }: BriefDocumentProps) {
   const headingId = useId();
@@ -840,6 +922,7 @@ export function BriefDocument({ brief, etag, linked, linkNote, run, onReload, on
         maxLength={LIMITS.short}
         empty="No hook ideas yet."
       />
+      <TechnicalFactsSection {...shared} problems={{}} />
       <ClaimsSection {...shared} problems={{}} />
       <SourcesSection {...shared} problems={{}} run={run} onAddSources={onAddSources} />
 

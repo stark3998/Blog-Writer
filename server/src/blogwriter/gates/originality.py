@@ -4,8 +4,13 @@
   :data:`~blogwriter.domain.common.MAX_QUOTE_CHARS` (200) characters across the piece: every
   run of :data:`QUOTE_RUN_CHARS` or more characters the body shares with one of the brief's
   quotes of a source counts, every time it appears (case and whitespace insensitive). When the
-  fact check re-fetched a source, the run lengths shared with the passage (in memory only; only
-  the counts reach this gate) count as well.
+  fact check re-fetched a source, the characters of the passage the body repeats (runs of 60 or
+  more, each passage character once; in memory only, only the counts reach this gate) count as
+  well. A technical fact's identifier is a name, already within the source's 200 stored
+  characters: in both comparisons it counts as one character of a run
+  (:class:`~blogwriter.domain.research.NameMask`), so code composed from the facts does not count
+  however often it names them, even when a stored quote names them too, while a copied sentence
+  or example still counts in full, names included.
 - **Slop over threshold (overridable).** The slop detectors' structural findings, plus AI tells
   at half weight, against a budget of :data:`SLOP_BUDGET_PER_1000_WORDS` per 1,000 words (at
   least :data:`SLOP_BUDGET_MIN`). The individual findings are shown as warnings.
@@ -64,7 +69,7 @@ from blogwriter.gates.slop import (
     TextMeasure,
     measure,
 )
-from blogwriter.gates.text import TextView, fold, markdown_view
+from blogwriter.gates.text import TextView, markdown_view
 
 __all__ = [
     "AI_TELL_WEIGHT",
@@ -105,25 +110,29 @@ def verbatim_counts(
 ) -> dict[str, tuple[int, tuple[int, int] | None]]:
     """Per citation id: verbatim characters in ``body`` from that source's quotes, and the
     first run's span. One pass over the body (case and whitespace insensitive, like
-    ``domain.research.verbatim_spans``); CPU-bound: call it in a thread for long bodies."""
+    ``domain.research.verbatim_spans``), each technical-fact identifier counting as one
+    character of a run (``Brief.name_mask``): a quote that names a command does not charge every
+    use of the command, while a copied sentence still counts in full, its names included.
+    CPU-bound: call it in a thread for long bodies."""
     if brief is None or not brief.quotes:
         return {}
+    names = brief.name_mask()
     grams: dict[str, set[str]] = {}
     for quote in brief.quotes:
-        folded_quote = fold(quote.text)[0]
+        folded_quote = names.fold(quote.text)[0]
         for index in range(len(folded_quote) - QUOTE_RUN_CHARS + 1):
             grams.setdefault(folded_quote[index : index + QUOTE_RUN_CHARS], set()).add(
                 quote.citation_id
             )
     if not grams:
         return {}
-    folded_body, offsets = fold(body)
+    folded_body, starts, ends = names.fold(body)
     spans_by_source: dict[str, list[tuple[int, int]]] = {}
     for index in range(len(folded_body) - QUOTE_RUN_CHARS + 1):
         owners = grams.get(folded_body[index : index + QUOTE_RUN_CHARS])
         if not owners:
             continue
-        span = (offsets[index], offsets[index + QUOTE_RUN_CHARS - 1] + 1)
+        span = (starts[index], ends[index + QUOTE_RUN_CHARS - 1])
         for citation_id in owners:
             spans_by_source.setdefault(citation_id, []).append(span)
     counts: dict[str, tuple[int, tuple[int, int] | None]] = {}

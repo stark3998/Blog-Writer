@@ -4,10 +4,13 @@ Every route is owner-only and every non-GET passes CSRF (core). Single documents
 ``Versioned[T]`` with the ``ETag`` header; lists are ``Page[T]``. Mutations of an existing
 document require ``If-Match`` (428 without it, 412 with a stale one, with ``current``).
 
-Blocklist: idea titles, notes, angles and URLs, and scouting queries, are owner-editable text
-that later reaches a model or a search, so saving them runs ``check_texts`` (422
-``confidential_text``, 409 ``blocklist_not_configured``). Feed discovery fetches only the
+Blocklist: idea titles, notes, angles, URLs and source URLs, and scouting queries, are
+owner-editable text that later reaches a model or a search, so saving them runs ``check_texts``
+(422 ``confidential_text``, 409 ``blocklist_not_configured``). Feed discovery fetches only the
 owner-typed site, through the egress helper.
+
+An idea's ``sourceUrls`` (with its ``url``, at most ``MAX_IDEA_SOURCES`` links in all) are what
+the article's research run reads as owner-typed URLs; findings name them ``sourceUrls[<i>]``.
 """
 
 from __future__ import annotations
@@ -56,7 +59,13 @@ from blogwriter.domain.jobflow import enqueue_once
 from blogwriter.domain.jobtypes import SIGNALS_CRAWL, slot_stamp
 from blogwriter.domain.posts import Post
 from blogwriter.domain.settings import Blocklist
-from blogwriter.domain.signals import Idea, Source, SourceType
+from blogwriter.domain.signals import (
+    MAX_IDEA_SOURCES,
+    Idea,
+    Source,
+    SourceType,
+    dedupe_source_urls,
+)
 from blogwriter.domain.states import (
     IDEA_MACHINE,
     SOURCE_MACHINE,
@@ -73,6 +82,7 @@ from blogwriter.signals.feeds import (
 from blogwriter.signals.ideas import known_formats, known_pillars, quick_take_hours
 from blogwriter.signals.jobs import SignalsJobInput
 from blogwriter.signals.models import (
+    SOURCE_URLS_MESSAGE,
     DiscoveredFeedOut,
     DiscoverIn,
     DiscoverOut,
@@ -163,6 +173,23 @@ async def _current[D: Document](
 
 def _fetch_failed() -> ProblemError:
     return ProblemError(502, code="fetch_failed", detail="The site could not be fetched.")
+
+
+def _source_url_texts(urls: list[str]) -> dict[str, str | None]:
+    """The blocklist fields of an idea's source URLs (``sourceUrls[<i>]``)."""
+    return {f"sourceUrls[{index}]": url for index, url in enumerate(urls)}
+
+
+def _too_many_sources() -> ProblemError:
+    return ProblemError(
+        422,
+        code="validation_failed",
+        extensions={
+            "errors": [
+                {"loc": ["body", "sourceUrls"], "msg": SOURCE_URLS_MESSAGE, "type": "too_long"}
+            ]
+        },
+    )
 
 
 # --------------------------------------------------------------------------------------------
@@ -410,7 +437,12 @@ def get_router() -> APIRouter:
         stamp = to_iso(now)
         with problems():
             check_texts(
-                {"title": body.title, "note": body.note, "url": body.url},
+                {
+                    "title": body.title,
+                    "note": body.note,
+                    "url": body.url,
+                    **_source_url_texts(body.source_urls),
+                },
                 await _blocklist(store, now),
             )
             await _check_pillar(store, body.pillar, now)
@@ -428,6 +460,7 @@ def get_router() -> APIRouter:
                     "note": body.note,
                     "url": body.url,
                     "url_sha256": url_sha256(body.url) if body.url is not None else None,
+                    "source_urls": body.source_urls,
                     "pillar": body.pillar,
                     "suggested_lane": body.suggested_lane,
                     "time_sensitive": body.time_sensitive,
@@ -481,6 +514,12 @@ def get_router() -> APIRouter:
             texts: dict[str, str | None] = {
                 name: getattr(body, name) for name in _IDEA_TEXT_FIELDS if name in fields
             }
+            sources: list[str] | None = None
+            if "source_urls" in fields:
+                sources = dedupe_source_urls(current.doc.url, body.source_urls or [])
+                if (current.doc.url is not None) + len(sources) > MAX_IDEA_SOURCES:
+                    raise _too_many_sources()
+                texts.update(_source_url_texts(sources))
             if any(value is not None for value in texts.values()):
                 check_texts(texts, await _blocklist(store, now))
             if "pillar" in fields:
@@ -492,6 +531,8 @@ def get_router() -> APIRouter:
             ):
                 raise ProblemError(422, code="unknown_format", detail="Pick one of your formats.")
             updates: dict[str, object] = {name: getattr(body, name) for name in fields}
+            if sources is not None:
+                updates["source_urls"] = sources
             updates["updated_at"] = to_iso(now)
             stored = await replace_doc(
                 store, current.doc.model_copy(update=updates), if_match=if_match

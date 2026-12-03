@@ -323,6 +323,115 @@ async def test_quick_capture(client: httpx.AsyncClient, seed: SignalsSeed) -> No
     assert body(unknown)["code"] == "unknown_pillar"
 
 
+async def test_quick_capture_keeps_the_owners_source_links(
+    client: httpx.AsyncClient, seed: SignalsSeed
+) -> None:
+    await seed.blocklist("Fabrikam")
+    link = "https://techcommunity.microsoft.com/blog/security/mcp-safety/4543969"
+    sources = [
+        "https://github.com/microsoft/agent-governance-toolkit",
+        "https://TECHCOMMUNITY.microsoft.com/blog/security/mcp-safety/4543969?utm_source=x",
+        "https://learn.microsoft.com/en-us/agent365/cli",
+        "https://github.com/microsoft/agent-governance-toolkit#readme",
+    ]
+    payload: dict[str, object] = {"title": "MCP safety checks", "url": link, "sourceUrls": sources}
+    created = await client.post("/api/ideas", json=payload, headers=WRITE)
+    assert created.status_code == 201, created.text
+    item = body(created)["item"]
+    # Repeats and the idea's own link are dropped; the first spelling of each link is kept.
+    assert item["sourceUrls"] == [
+        "https://github.com/microsoft/agent-governance-toolkit",
+        "https://learn.microsoft.com/en-us/agent365/cli",
+    ]
+    assert item["url"] == link
+    without = await client.post("/api/ideas", json={"title": "No links"}, headers=WRITE)
+    assert body(without)["item"]["sourceUrls"] == []
+
+
+async def test_source_links_are_https_at_most_ten_and_pass_the_blocklist(
+    client: httpx.AsyncClient, seed: SignalsSeed
+) -> None:
+    await seed.blocklist("Fabrikam")
+    ten = [f"https://docs.example.org/page-{index}" for index in range(10)]
+    fits = await client.post(
+        "/api/ideas", json={"title": "Ten links", "sourceUrls": ten}, headers=WRITE
+    )
+    assert fits.status_code == 201, fits.text
+    assert body(fits)["item"]["sourceUrls"] == ten
+    for payload in (
+        {"title": "Eleven links", "url": "https://docs.example.org/home", "sourceUrls": ten},
+        {"title": "Too many", "sourceUrls": [*ten, "https://docs.example.org/page-10"]},
+        {"title": "Plain http", "sourceUrls": ["http://docs.example.org/page"]},
+        {"title": "Not a link", "sourceUrls": ["docs.example.org/page"]},
+    ):
+        refused = await client.post("/api/ideas", json=payload, headers=WRITE)
+        assert refused.status_code == 422, payload
+        problem = body(refused)
+        assert problem["code"] == "validation_failed"
+        assert problem["errors"][0]["loc"][:2] == ["body", "sourceUrls"]
+    blocked = await client.post(
+        "/api/ideas",
+        json={
+            "title": "Fine",
+            "sourceUrls": ["https://docs.example.org/a", "https://fabrikam.example.com/notes"],
+        },
+        headers=WRITE,
+    )
+    assert blocked.status_code == 422
+    problem = body(blocked)
+    assert problem["code"] == "confidential_text"
+    assert [finding["field"] for finding in problem["findings"]] == ["sourceUrls[1]"]
+    assert "fabrikam" not in blocked.text.casefold()
+
+
+async def test_idea_source_link_edits(
+    client: httpx.AsyncClient, services: FakeServices, seed: SignalsSeed
+) -> None:
+    await seed.blocklist("Fabrikam")
+    link = "https://techcommunity.microsoft.com/blog/security/mcp-safety/4543969"
+    idea = sample_document(Idea, url=link, url_sha256=url_sha256(link))
+    stored = await create_doc(services.store, idea)
+    path = f"/api/ideas/{idea.id}"
+    repo = "https://github.com/microsoft/agent-governance-toolkit"
+    edited = await client.put(
+        path,
+        json={"sourceUrls": [repo, link, repo, "https://learn.microsoft.com/en-us/agent365/cli"]},
+        headers=with_etag(stored.etag),
+    )
+    assert edited.status_code == 200, edited.text
+    item = body(edited)["item"]
+    assert item["sourceUrls"] == [repo, "https://learn.microsoft.com/en-us/agent365/cli"]
+    assert item["url"] == link
+    etag = body(edited)["etag"]
+    # The idea's own link counts toward the ten.
+    nine = [f"https://docs.example.org/page-{index}" for index in range(9)]
+    ten = [*nine, "https://docs.example.org/page-9"]
+    too_many = await client.put(path, json={"sourceUrls": ten}, headers=with_etag(etag))
+    assert too_many.status_code == 422
+    problem = body(too_many)
+    assert problem["code"] == "validation_failed"
+    assert problem["errors"][0]["loc"] == ["body", "sourceUrls"]
+    fits = await client.put(path, json={"sourceUrls": nine}, headers=with_etag(etag))
+    assert fits.status_code == 200, fits.text
+    assert body(fits)["item"]["sourceUrls"] == nine
+    etag = body(fits)["etag"]
+    blocked = await client.put(
+        path, json={"sourceUrls": ["https://fabrikam.example.com/x"]}, headers=with_etag(etag)
+    )
+    assert blocked.status_code == 422
+    assert [finding["field"] for finding in body(blocked)["findings"]] == ["sourceUrls[0]"]
+    untouched = await client.put(
+        path, json={"angle": "Score before you ship."}, headers=with_etag(etag)
+    )
+    assert untouched.status_code == 200, untouched.text
+    assert body(untouched)["item"]["sourceUrls"] == nine
+    cleared = await client.put(
+        path, json={"sourceUrls": None}, headers=with_etag(body(untouched)["etag"])
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert body(cleared)["item"]["sourceUrls"] == []
+
+
 async def test_idea_lists(client: httpx.AsyncClient, services: FakeServices) -> None:
     stamps = [to_iso(T0 - timedelta(minutes=n)) for n in range(5)]
     new = sample_document(Idea, created_at=stamps[0], pillar="agents", suggested_lane="flagship")

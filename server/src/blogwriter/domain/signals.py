@@ -6,6 +6,7 @@ Feed items never generate content without an owner action: triage only files ide
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Annotated, ClassVar, Final, Literal, Self
 
 from pydantic import Field, StringConstraints, model_validator
@@ -22,21 +23,53 @@ from blogwriter.domain.base import (
     derived_id,
 )
 from blogwriter.domain.common import ServedByRecord
+from blogwriter.domain.hashing import normalize_url
 from blogwriter.domain.posts import Lane
 from blogwriter.domain.states import IdeaStatus, SourceStatus
 
 __all__ = [
     "FORMAT_ID_PATTERN",
+    "MAX_IDEA_SOURCES",
     "Idea",
     "IdeaOrigin",
     "Signal",
     "Source",
     "SourceType",
     "TriageInfo",
+    "dedupe_source_urls",
 ]
 
 FORMAT_ID_PATTERN: Final = r"^[a-z0-9]+(?:[-_][a-z0-9]+)*$"
 """A format-pack slug or a post format (``image_card``): lowercase words joined by - or _."""
+
+MAX_IDEA_SOURCES: Final = 10
+"""An idea's links in all: its ``url`` plus its ``sourceUrls`` (the most a research run takes as
+owner-typed URLs, ``ResearchRun.ownerUrls``)."""
+
+
+def _url_key(url: str) -> str:
+    try:
+        return normalize_url(url)
+    except ValueError:
+        return url.strip()
+
+
+def dedupe_source_urls(url: str | None, source_urls: Iterable[str]) -> list[str]:
+    """``source_urls`` trimmed, in order, without repeats and without ``url`` itself. Links are
+    compared by :func:`~blogwriter.domain.hashing.normalize_url` (host case, a default port,
+    tracking parameters and the fragment do not make a second link); the first spelling is
+    kept."""
+    seen = {_url_key(url)} if url else set[str]()
+    kept: list[str] = []
+    for raw in source_urls:
+        text = raw.strip()
+        key = _url_key(text)
+        if not text or key in seen:
+            continue
+        seen.add(key)
+        kept.append(text)
+    return kept
+
 
 type SourceType = Literal["feed", "scout_query"]
 """``feed``: an RSS/Atom/JSON feed fetched through the egress helper; ``scout_query``: a weekly
@@ -130,6 +163,10 @@ class Idea(Document):
     """Owner-typed note (checked against the blocklist on save)."""
     url: HttpsUrl | None = None
     url_sha256: Sha256Hex | None = None
+    source_urls: list[HttpsUrl] = Field(default_factory=list[str], max_length=MAX_IDEA_SOURCES)
+    """More links the owner typed for the article's research (https, never ``url`` again,
+    blocklist-checked on save like the note). With ``url``, at most :data:`MAX_IDEA_SOURCES` in
+    all: :attr:`owner_urls` is what the article's research run reads as owner-typed URLs."""
     publisher: str | None = Field(default=None, max_length=200)
     published_at: Timestamp | None = None
     source_id: DocId | None = None
@@ -153,3 +190,16 @@ class Idea(Document):
     """Set when the idea is used (status ``used``)."""
     repurpose_of: DocId | None = None
     """For ``repurpose``: the post that beat the owner's median."""
+
+    @model_validator(mode="after")
+    def _sources_fit(self) -> Self:
+        if (self.url is not None) + len(self.source_urls) > MAX_IDEA_SOURCES:
+            raise ValueError(f"an idea has at most {MAX_IDEA_SOURCES} links, its url included")
+        return self
+
+    @property
+    def owner_urls(self) -> list[str]:
+        """The idea's links for research: ``url`` first, then ``sourceUrls`` (deduplicated, at
+        most :data:`MAX_IDEA_SOURCES`)."""
+        first = [self.url] if self.url else []
+        return [*first, *dedupe_source_urls(self.url, self.source_urls)][:MAX_IDEA_SOURCES]

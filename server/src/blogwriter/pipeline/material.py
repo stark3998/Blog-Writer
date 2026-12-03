@@ -123,8 +123,10 @@ class Subject:
 
     @property
     def owner_urls(self) -> list[str]:
-        """The idea's link, which research may read like an owner-typed URL."""
-        return [self.idea.url] if self.idea is not None and self.idea.url else []
+        """The idea's links (its ``url``, then its ``sourceUrls``; at most 10), which the
+        article's research run reads like owner-typed URLs: fetched first, ahead of anything a
+        search found."""
+        return self.idea.owner_urls if self.idea is not None else []
 
 
 async def resolve_subject(store: Store, article: Article, *, now: str) -> Subject:

@@ -106,8 +106,10 @@ from blogwriter.gates import (
     RUBRIC_SPECIFICITY_MIN,
     SlopDetectors,
     gates_settings,
+    owner_texts,
     run_gates_detailed,
     save_report,
+    unsupported_snippet_tokens,
 )
 from blogwriter.jobs import ClaimLost, JobFailed, StepContext
 from blogwriter.pipeline.interviews import INTERVIEW_KEY, SubjectIncomplete, generate_interview
@@ -902,6 +904,7 @@ class _Round(JsonPayload):
     passed: bool
     errors: int = 0
     slop: int = 0
+    snippets: int = 0
 
 
 class _LoopState(JsonPayload):
@@ -920,10 +923,12 @@ class _Checks:
     errors: tuple[LintIssue, ...]
     slop: tuple[Finding, ...]
     slop_over: bool
+    snippets: tuple[str, ...] = ()
+    """Names in code that nothing in the material supports (gate 2 would flag them)."""
 
     @property
     def blocking(self) -> bool:
-        return bool(self.errors) or self.slop_over
+        return bool(self.errors) or self.slop_over or bool(self.snippets)
 
 
 def _slop_findings(checker: SlopChecker | None, body: str) -> list[Finding]:
@@ -934,19 +939,27 @@ def _slop_findings(checker: SlopChecker | None, body: str) -> list[Finding]:
 
 
 def _checks(
-    body: str, source_ids: Collection[str], checker: SlopChecker | None, site: SiteLinks
+    body: str,
+    source_ids: Collection[str],
+    checker: SlopChecker | None,
+    site: SiteLinks,
+    brief: Brief | None = None,
+    owner: Sequence[str] = (),
 ) -> _Checks:
-    """Deterministic checks of a draft (CPU-bound: call in a thread)."""
+    """Deterministic checks of a draft (CPU-bound: call in a thread): length, dialect, slop and
+    the names in code that neither the brief nor the author's material supports."""
     words, _ = word_stats(body)
     slop = _slop_findings(checker, body)
     structural = sum(1 for finding in slop if finding.code != "ai-tell")
     tells = sum(1 for finding in slop if finding.code == "ai-tell")
     budget = max(_SLOP_BUDGET_MIN, SLOP_REVISE_PER_1000_WORDS * words / 1000.0)
+    snippets = unsupported_snippet_tokens(body, brief=brief, owner=owner)
     return _Checks(
         words=words,
         errors=dialect_errors(body, source_ids, site=site),
         slop=tuple(slop),
         slop_over=structural + 0.5 * tells > budget,
+        snippets=tuple(dict.fromkeys(token.text for token in snippets)),
     )
 
 
@@ -1025,6 +1038,9 @@ async def _critique_revise(run: _Run) -> JsonValue:
     plan = _state(_PlanState, run.ctx.outputs.get("outline"))
     source_ids = [citation.id for citation in brief.citations]
     site = _site(material)
+    owner = owner_texts(
+        bank.stories, bank.povs, [material.interview] if material.interview is not None else []
+    )
     while state.stopped is None:
         article = (await _own(run, {_S.DRAFTING})).doc
         texts = [article.markdown, article.meta.title or "", article.meta.excerpt or ""]
@@ -1033,7 +1049,7 @@ async def _critique_revise(run: _Run) -> JsonValue:
             state = state.model_copy(update={"stopped": "blocklist_hit"})
             break
         checks = await asyncio.to_thread(
-            _checks, article.markdown, source_ids, run.services.slop, site
+            _checks, article.markdown, source_ids, run.services.slop, site, brief, owner
         )
         critique = state.critique
         if critique is None:
@@ -1049,6 +1065,7 @@ async def _critique_revise(run: _Run) -> JsonValue:
                 passed=passed,
                 errors=len(checks.errors),
                 slop=len(checks.slop),
+                snippets=len(checks.snippets),
             )
             state = state.model_copy(
                 update={"critique": critique, "rounds": [*state.rounds, round_]}
@@ -1077,6 +1094,7 @@ async def _critique_revise(run: _Run) -> JsonValue:
             errors=checks.errors,
             slop=slop_notes(article.markdown, checks.slop),
             links=_links(material, article, article.meta),
+            snippets=checks.snippets,
         )
         screen_request(request, material.blocklist)
         streamed = await stream_text(

@@ -15,7 +15,7 @@ from pydantic import Field, StringConstraints
 
 from blogwriter.domain.api import ApiModel, Versioned
 from blogwriter.domain.base import SLUG_PATTERN, DocId, HttpsUrl
-from blogwriter.domain.research import ResearchRun
+from blogwriter.domain.research import ResearchRun, TechnicalFactKind
 
 __all__ = [
     "BriefEditIn",
@@ -28,6 +28,7 @@ __all__ = [
     "RunIn",
     "SourceExtraction",
     "StatOut",
+    "TechnicalFactOut",
     "VerifiedClaimOut",
     "VerifyOutput",
 ]
@@ -68,7 +69,8 @@ class BriefEditIn(ApiModel):
     """``PUT /api/research/briefs/{id}``: the owner edits summaries and removes items.
 
     ``findings`` is the new list of findings: each id must already exist (its citations are
-    kept), findings left out are removed. The owner never adds quotes, claims or citations.
+    kept), findings left out are removed. The owner never adds quotes, claims, technical facts
+    or citations; removing a citation removes its claims, quotes and technical facts.
     """
 
     executive_summary: str | None = Field(default=None, min_length=1, max_length=4000)
@@ -86,6 +88,7 @@ class BriefEditIn(ApiModel):
         default=None, max_length=20
     )
     remove_claim_ids: list[ItemId] = Field(default_factory=list[str], max_length=100)
+    remove_technical_fact_ids: list[ItemId] = Field(default_factory=list[str], max_length=100)
     remove_citation_ids: list[ItemId] = Field(default_factory=list[str], max_length=60)
 
 
@@ -116,8 +119,32 @@ class PlanOutput(ApiModel):
     recency_days: int = Field(description="How many days back sources may go, 1 to 3650.")
 
 
+class TechnicalFactOut(ApiModel):
+    """One technical fact on a page: a name the reader types, queries, calls or clicks."""
+
+    kind: TechnicalFactKind = Field(
+        description=(
+            "command (CLI command or subcommand, cmdlet), flag (CLI flag or cmdlet parameter), "
+            "setting, portal-path, query (KQL column, operator or function), table (KQL or "
+            "advanced hunting table), api (REST or Graph endpoint, SDK function, class or "
+            "hook), permission (permission, scope or role), file, or value (an ActionType, enum "
+            "value, default or limit)."
+        )
+    )
+    identifier: str = Field(
+        description=(
+            "The name exactly as the page spells it, copied character for character: a name, "
+            "never a sentence, an example with values, or a URL. Under 80 characters."
+        )
+    )
+    purpose: str = Field(
+        description="What it does or when to use it, one line in your own words, under 150 "
+        "characters."
+    )
+
+
 class SourceExtraction(ApiModel):
-    """RESEARCH (tool-free): claims and quotes from one page."""
+    """RESEARCH (tool-free): claims, quotes and technical facts from one page."""
 
     relevant: bool = Field(description="Whether the page addresses the topic at all.")
     claims: list[str] = Field(
@@ -125,6 +152,14 @@ class SourceExtraction(ApiModel):
     )
     quotes: list[str] = Field(
         description="At most 2 exact quotes copied from the page, each under 150 characters."
+    )
+    technical_facts: list[TechnicalFactOut] = Field(
+        default_factory=list[TechnicalFactOut],
+        description=(
+            "At most 10 commands, flags, settings, queries, endpoints, permissions or file "
+            "names the page documents and a practitioner would use; empty when it documents "
+            "none."
+        ),
     )
     publisher: str | None = Field(
         default=None, description="The organization that published the page, or null."

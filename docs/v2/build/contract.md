@@ -422,8 +422,11 @@ exception class named in this table); raise `ProblemError` for the rest.
    checkpoints, `provide_input` values, events, logs or blobs. Raw text lives in the request
    that redacts it and in the `ANONYMIZE` request; only owner-confirmed anonymized wording is
    stored.
-3. **Research passages are never persisted**: only claims (short summaries), quotes of at most
-   200 characters per source in total, URL, title, publisher and date.
+3. **Research passages are never persisted**: only claims (short summaries), quotes, technical
+   facts (an identifier the page shows as written, a name of at most 100 characters and never a
+   sentence or a URL, with a one-line purpose paraphrased in the model's own words), URL, title,
+   publisher and date. A source's quotes and identifiers together hold at most 200 verbatim
+   characters.
 4. **LinkedIn publishing happens only inside `POST /api/posts/{id}/publish`**, from a fresh
    authenticated owner click that carries a confirm token from the go-live page. No job, step,
    schedule or other route can reach the publisher. The LinkedIn client never retries a POST.
@@ -461,7 +464,7 @@ tests can construct their own; secrets are `SecretStr` and never logged.
 |---|---|---|
 | storage | `StorageSettings` | `BW_STORAGE_BLOB_ENDPOINT` (unset), `BW_STORAGE_CONTAINER_MEDIA` (`media`), `BW_STORAGE_CONTAINER_PUBLISHED` (`published`), `BW_STORAGE_CONTAINER_BACKUPS` (`backups`), `BW_STORAGE_MAX_UPLOAD_BYTES` (10485760), `BW_STORAGE_MAX_IMAGE_PIXELS` (12000000) |
 | stories | `StoriesSettings` | `BW_STORIES_INTAKE_MAX_CHARS` (8000), `BW_STORIES_SEED_MAX_CHARS` (60000) |
-| research | `ResearchSettings` | `BW_RESEARCH_WEBIQ_ENDPOINT` (unset), `BW_RESEARCH_WEBIQ_SCOPE` (unset; required with the endpoint), `BW_RESEARCH_WEBIQ_QPS` (15), `BW_RESEARCH_MAX_SOURCES` (12), `BW_RESEARCH_MAX_TOOL_CALLS` (8), `BW_RESEARCH_FETCH_TIMEOUT_SECONDS` (15), `BW_RESEARCH_PASSAGE_MAX_CHARS` (3000), `BW_RESEARCH_QUICK_TIMEOUT_SECONDS` (90) |
+| research | `ResearchSettings` | `BW_RESEARCH_WEBIQ_ENDPOINT` (unset), `BW_RESEARCH_WEBIQ_SCOPE` (unset; required with the endpoint), `BW_RESEARCH_WEBIQ_QPS` (15), `BW_RESEARCH_MAX_SOURCES` (24, at most 40), `BW_RESEARCH_MAX_TOOL_CALLS` (16, at most 50), `BW_RESEARCH_FETCH_TIMEOUT_SECONDS` (15), `BW_RESEARCH_PASSAGE_MAX_CHARS` (3000), `BW_RESEARCH_QUICK_TIMEOUT_SECONDS` (90) |
 | signals | `SignalsSettings` | `BW_SIGNALS_MAX_ITEMS_PER_FEED` (50), `BW_SIGNALS_MAX_AGE_DAYS` (14), `BW_SIGNALS_TRIAGE_BATCH` (20), `BW_SIGNALS_MIN_RELEVANCE` (0.5), `BW_SIGNALS_FAILING_AFTER` (5) |
 | articles | `ArticlesSettings` | `BW_ARTICLES_KEEP_VERSIONS` (50) |
 | gates | `GatesSettings` | `BW_GATES_MAX_LINKS_CHECKED` (25), `BW_GATES_LINK_TIMEOUT_SECONDS` (10), `BW_GATES_NOVELTY_CORPUS` (50), `BW_GATES_ATLAS_URL` (unset), `BW_GATES_SITE_ORIGIN` (unset: links to the owner's site are judged like any other domain in gate 7; set it to the same value as `BW_PUBLISH_SITE_ORIGIN`) |
@@ -871,7 +874,7 @@ def audit_texts(texts: Sequence[str], blocklist: Blocklist) -> bool   # blocklis
 | GET | `/api/research/runs/{id}` | | `Versioned[ResearchRun]` | |
 | POST | `/api/research/runs/{id}/cancel` | If-Match | `Versioned[ResearchRun]` (job cancelled, run `cancelled`) | 409 |
 | GET | `/api/research/briefs/{id}` | | `Versioned[Brief]` | |
-| PUT | `/api/research/briefs/{id}` | `BriefEditIn{executiveSummary?, findings?, angles?, hookSeeds?, counterpoints?, openQuestions?, removeClaimIds?, removeCitationIds?}` (the owner may edit summaries and remove items, never add quotes or citations), If-Match | `Versioned[Brief]` (`editedByOwner`) | 412, 422 |
+| PUT | `/api/research/briefs/{id}` | `BriefEditIn{executiveSummary?, findings?, angles?, hookSeeds?, counterpoints?, openQuestions?, removeClaimIds?, removeTechnicalFactIds?, removeCitationIds?}` (the owner may edit summaries and remove items, never add quotes, claims, technical facts or citations; a removed citation takes its claims, quotes and technical facts with it), If-Match | `Versioned[Brief]` (`editedByOwner`) | 412, 422 |
 | POST | `/api/research/quick` | `QuickIn{query (3-300), pillar?, articleId?, postId?, ideaId?}` | 201 `Versioned[QuickSearch]` (synchronous, <= `QUICK_TIMEOUT_SECONDS`; `check_texts` on the query first) | 422 `confidential_text`, 409 `blocklist_not_configured`, 503 `ai_unavailable`, 504 `timeout` |
 | GET | `/api/research/quick/{id}`, `/api/research/quick?articleId=&postId=&ideaId=` | | `Versioned`/`Page[QuickSearch]` | |
 
@@ -880,11 +883,11 @@ def audit_texts(texts: Sequence[str], blocklist: Blocklist) -> bool   # blocklis
 | Step | What it does |
 |---|---|
 | `plan` | `check_texts` on topic, audience and owner URLs again (the blocklist may have changed since the run was created; a hit -> quarantine as in `audit`). run -> running. PLAN (public): sub-questions, audience, recency window; stored on the run |
-| `search` | RESEARCH with `WebSearchTool(allowed_domains=pillar.research_domains)` (allowlist pass) and `WebSearchTool()` (open pass), `max_tool_calls`; record `queries` and `sources` (URLs, titles, domains) on the run. Blocklist audit of the queries: a hit quarantines (below) |
-| `extract` | One atomic fetch-and-extract per source (top `MAX_SOURCES`, allowlisted first): `services.fetcher.fetch(url, allowed_urls=run sources + owner URLs)`; the passage stays in memory; RESEARCH tool-free (public) extracts claims (<= 600 chars) and quotes; every claim goes through `domain.research.strip_verbatim(claim, passage)` (any run of 40+ characters shared with the passage is cut; an emptied claim is dropped) and quotes are cut so each source totals <= 200 verbatim characters. Checkpoint per source: claims and quotes only (never the passage). On resume, sources not done are re-fetched. Web IQ failing switches to egress (`webiqFallback`); both failing means claims come from the search citations alone (`web_search` alone) |
-| `verify` | SYNTHESIS (public): dedupe, key stats need 2 independent sources, check dates against the recency window, flag conflicts |
-| `brief` | SYNTHESIS (public): the `Brief` (id `Brief.id_for(runId)`, `Conflict` = done): executive summary, cited findings, stats, counterpoints, open questions, angles, hook seeds, claims, quotes, citations (`src-<slug>` ids); `briefId` set; `entity.changed` |
-| `audit` | Blocklist check of every query, fetched URL and brief text. A hit: run -> quarantined (`quarantineReason: blocklist_hit`), brief deleted, `emit_alert("quarantined", run_id)`, `JobFailed("blocklist_hit")`. Clean: run -> succeeded (here, not in `brief`: `succeeded -> quarantined` is not an edge) |
+| `search` | RESEARCH with `WebSearchTool(allowed_domains=pillar.research_domains)` (allowlist pass; the first `MAX_ALLOWED_DOMAINS` = 20 entries) and `WebSearchTool()` (open pass), `max_tool_calls` (`BW_RESEARCH_MAX_TOOL_CALLS`, 16); record `queries` and `sources` (URLs, titles, domains) on the run. Blocklist audit of the queries: a hit quarantines (below) |
+| `extract` | One atomic fetch-and-extract per source (top `MAX_SOURCES`, 24 by default: owner URLs first, then allowlisted): `services.fetcher.fetch(url, allowed_urls=run sources + owner URLs)`; the passage stays in memory; RESEARCH tool-free (public, prompt `extract.v2`) extracts claims (<= 600 chars), quotes and technical facts; every claim goes through `domain.research.strip_verbatim(claim, passage)` (any run of 40+ characters shared with the passage is cut; an emptied claim is dropped). A technical fact (`kind`: command, flag, setting, portal-path, query, table, api, permission, file or value; `identifier` exactly as the product spells it, 2-100 characters, never a URL and never a sentence: `domain.research.reads_as_prose` refuses two or more function words, three or more words that end or break like a sentence, and more than 6 words except for a setting or portal path; a one-line `purpose`) is kept only when the page shows the identifier as written, as a whole name (`claims.clean_technical_facts`: never invented or completed), and its purpose shares no 40-character run with the passage, the identifier counting as one character (paraphrased, not copied: the name cannot split a copied sentence into short runs), and names no flag, parameter, product cmdlet or Graph path the page does not show; at most 10 per source. Identifiers are verbatim: they and the quotes together stay within 200 characters per source, identifiers first (quotes get what is left). Checkpoint per source: claims, quotes and facts only (never the passage). On resume, sources not done are re-fetched. Web IQ failing switches to egress (`webiqFallback`); both failing means claims come from the search citations alone (`web_search` alone) |
+| `verify` | SYNTHESIS (public): dedupe, key stats need 2 independent sources, check dates against the recency window, flag conflicts. Technical facts are assembled in code, not by the model: `tf-<n>` ids, one per kind and identifier (the first source's: owner, then allowlisted), each with its source's citation id, at most 100 |
+| `brief` | SYNTHESIS (public): the `Brief` (id `Brief.id_for(runId)`, `Conflict` = done): executive summary, cited findings, stats, counterpoints, open questions, angles, hook seeds, claims, quotes, `technicalFacts[]{id, kind, identifier, purpose, citationId}`, citations (`src-<slug>` ids); `briefId` set; `entity.changed`. The `Brief` validator refuses a technical fact citing an unknown citation and a citation whose quotes and identifiers together pass 200 characters (`domain.research.check_verbatim_budget`) |
+| `audit` | Blocklist check of every query, fetched URL and brief text (technical facts' identifiers and purposes included). A hit: run -> quarantined (`quarantineReason: blocklist_hit`), brief deleted, `emit_alert("quarantined", run_id)`, `JobFailed("blocklist_hit")`. Clean: run -> succeeded (here, not in `brief`: `succeeded -> quarantined` is not an edge) |
 
 Every outcome (success, `JobFailed`) ends with `jobflow.finish_child(ctx, jobs, parent,
 ChildResult{ok, ref: briefId, errorCode})` (it records the result on the job even without a
@@ -900,7 +903,28 @@ on every outcome.
 **AI.** PLAN, RESEARCH (tools: `web_search` only; `fetch_page` is code-driven, not a model
 tool), SYNTHESIS, QUICK_SEARCH (`web_search` with the pillar allowlist). All public.
 
-**Settings.** `ResearchSettings`.
+**Settings.** `ResearchSettings`: `MAX_SOURCES` 24 and `MAX_TOOL_CALLS` 16 by default (at most
+40 and 50; `BW_RESEARCH_MAX_SOURCES`, `BW_RESEARCH_MAX_TOOL_CALLS`), so a flagship reads enough
+primary sources to carry technical detail. Quick search keeps its own 4 tool calls.
+
+**Allowlists.** `Pillar.researchDomains` is the allowlist pass's `allowed_domains`. Azure
+OpenAI's `web_search` filter takes bare host names (no scheme) and **includes their subdomains**
+(Microsoft Foundry docs, "Web search with the Responses API": up to 100 entries; this app sends
+the first 20), and `research.claims.is_allowlisted` (the `allowlisted` flag on sources and
+citations, which puts a source ahead in the reading order) matches the same way, on label
+boundaries. The default `agents` pillar adds `techcommunity.microsoft.com`, `microsoft.com`,
+`devblogs.microsoft.com`, `microsoft.github.io` and `github.com` (where CLI commands, flags,
+queries and policy files are documented first); `identity` adds `microsoft.com`,
+`devblogs.microsoft.com`, `microsoft.github.io` and `github.com`. `microsoft.com` already covers
+`learn.`, `techcommunity.` and `devblogs.`, which stay listed so removing `microsoft.com` keeps
+them; for research `github.com` covers every repository (not only Microsoft's) but not
+`microsoft.github.io` (a `github.io` host). The same list is gate 7's allowed link domains, so
+these defaults also allow links to any `*.microsoft.com` page; a shared code host
+(`gates.outbound.SHARED_HOSTS`: `github.com`, `gist.github.com`, `gitlab.com`, `bitbucket.org`)
+is never a whole domain there: an article links only into a repository an allowlisted brief
+citation is in (its URL's `/<owner>/<repo>`), so a made-up or look-alike repository fails gate 7.
+Defaults only apply to pillars the owner never saved: a saved `PillarSettings` keeps its own
+lists until the owner edits them in Library.
 
 **Tests (Phase 3 exit).** A unique marker inside fetched passages never reaches the store, job
 documents, events or logs, **including when the scripted RESEARCH reply echoes the passage
@@ -910,7 +934,11 @@ down -> egress; both down -> search citations only; blocklist hit -> quarantine 
 blocklisted topic in a pipeline-created run is refused before PLAN; brief references resolve
 (the `Brief` validator); quick search persists citations only; parent callback on success and
 failure, and a child that finishes before its parent suspends (the parent still gets the
-result); a resumed pipeline step finds the run it created (`id_for_pipeline`).
+result); a resumed pipeline step finds the run it created (`id_for_pipeline`); technical facts
+keep only identifiers the page shows as written (a name not on the page, a part of a longer name,
+a URL, a passage-sized "name", a sentence, a copied purpose, even one its name splits into short
+runs, or a purpose naming a flag the page does not show is dropped) and share the 200-character
+budget with the quotes, identifiers first; a removed citation takes its facts with it.
 
 ### W-A6 signals (`blogwriter.signals`)
 
@@ -951,8 +979,8 @@ async def expire_ideas(store: Store, *, now: datetime) -> int   # time-sensitive
 | POST | `/api/sources/{id}/pause`, `/api/sources/{id}/resume` | If-Match | `Versioned[Source]` | 409 |
 | POST | `/api/sources/crawl` | none | 202 `JobAccepted` (`signals.crawl`, origin owner) | |
 | GET | `/api/ideas?status=&pillar=&lane=&limit=&cursor=` | | `Page[Idea]` (default: new and accepted, newest first) | |
-| POST | `/api/ideas` | `IdeaIn{title, note?, url?, pillar?, suggestedLane?, timeSensitive?}` | 201 `Versioned[Idea]` (origin `quick_capture`; `check_texts` on title and note) | 422 `confidential_text`, 409 `blocklist_not_configured` |
-| GET, PUT | `/api/ideas/{id}` | PUT `IdeaEditIn{title?, note?, pillar?, suggestedLane?, suggestedFormat?, angle?}`, If-Match | `Versioned[Idea]` | 412 |
+| POST | `/api/ideas` | `IdeaIn{title, note?, url?, sourceUrls? (https), pillar?, suggestedLane?, timeSensitive?}` | 201 `Versioned[Idea]` (origin `quick_capture`; `check_texts` on title, note, url and each source URL, fields `sourceUrls[<i>]`). `sourceUrls` drops repeats and the `url` itself (compared by `domain.hashing.normalize_url`); with `url`, at most `MAX_IDEA_SOURCES` = 10 links in all | 422 `confidential_text`, `validation_failed` (`sourceUrls`: not https, or more than 10 in all), 409 `blocklist_not_configured` |
+| GET, PUT | `/api/ideas/{id}` | PUT `IdeaEditIn{title?, note?, sourceUrls?, pillar?, suggestedLane?, suggestedFormat?, angle?}`, If-Match (`sourceUrls` replaces the extra links, `null` or `[]` clears them; repeats and the idea's `url` are dropped; with `url`, 10 in all; blocklist-checked like the note) | `Versioned[Idea]` | 412, 422 `confidential_text`, `validation_failed` (`sourceUrls`) |
 | POST | `/api/ideas/{id}/transition` | `{to: accepted\|snoozed\|dismissed\|new, snoozedUntil?}`, If-Match | `Versioned[Idea]` | 409 `invalid_transition` |
 | POST | `/api/ideas/repurpose` | `RepurposeIn{postId, kind: recut\|flagship}` | 201 `Versioned[Idea]` (origin `repurpose`, `repurposeOf`; derived id per post and kind: asking again answers the same idea with 200) | 409 `not_posted`, 404 |
 
@@ -1084,7 +1112,7 @@ to review, where the owner may override overridable findings with a reason (manu
 only).
 
 **Files.** `gates/__init__.py`, `settings.py`, `slop.py`, `standards.py` (+ seed data files),
-`rubric.py`, `factcheck.py`, `confidentiality.py`, `originality.py`, `lint.py`,
+`rubric.py`, `factcheck.py`, `snippets.py`, `confidentiality.py`, `originality.py`, `lint.py`,
 `ownersignal.py`, `outbound.py`, `run.py`, `routes.py`, `jobs.py`, `schedule.py`,
 `lifecycle.py`, `prompts/`; `tests/gates/` (with a positive and a negative corpus per rule).
 
@@ -1113,6 +1141,13 @@ async def save_report(store: Store, article_id: str, report: GateReport, *, now:
 def lint_text(meta: ArticleMeta, body: str, *, brief: Brief | None, catalog: StandardsCatalog,
               pillars: PillarSettings, slop: SlopChecker) -> list[Finding]   # deterministic, no I/O
 def validate_standard_ids(text: str, catalog: StandardsCatalog) -> list[Finding]
+def unsupported_snippet_tokens(body: str, *, brief: Brief | None, owner: Iterable[str] = ()) -> list[SnippetToken]
+def snippet_findings(body: str, *, brief: Brief | None, owner: Iterable[str] = (),
+                     blocklist: Blocklist | None = None) -> list[Finding]   # a blocklisted name: never in message or quote
+def owner_texts(stories=(), povs=(), interviews=()) -> list[str]   # the owner material that supports names
+    # gate 2's snippet check (deterministic, no model): names in code blocks (fenced, untagged or
+    # indented; Mermaid aside) that no technical fact's identifier, citation text or owner material
+    # has; the pipeline's revise loop reads it too
 class GatesLifecycle:   # startup: app.state.slop = SlopDetectors()
 ```
 
@@ -1122,12 +1157,12 @@ class GatesLifecycle:   # startup: app.state.slop = SlopDetectors()
 | Gate | Checks | Hard |
 |---|---|---|
 | 1 rubric | CRITIQUE (anonymized, structured output: overall and the 8 dimensions, 0-10): overall >= 8, every dimension >= 6, `first_hand_specificity` >= 7 | none |
-| 2 fact_check | every `[^src-id]` exists in the brief; every claim maps to a brief claim/stat or a story metric (FACT_CHECK maps them); each cited URL is re-fetched (`services.fetcher`, `allowed_urls` = the brief's citation URLs; passage in memory only) and the claim verified against it (FACT_CHECK, anonymized, tool-free); unreachable sources are findings | none |
+| 2 fact_check | every `[^src-id]` exists in the brief; every name in code (fenced, untagged or indented blocks; a `--flag`, a product cmdlet and its `-Parameters`, an `a365`/`az`/`azd`/`gh`/`mgc`/`m365` subcommand path, a KQL table or `ActionType` string, a Microsoft Graph `/v1.0` or `/beta` path after a Graph host or with no host (another host's `/v1.0/...` is not Graph); generic tools, CLI global flags (`az --query`, `gh --json`...), sign-in and account commands (`az login`, `az account set`, `gh auth login`) and PowerShell built-ins aside; only a command is a cmdlet, read after assignments, keywords, wrappers (`sudo`, `env`, `xargs`, `timeout`) and launchers (`npx`, `uvx`, `pipx run`, `python -m`, `docker run`), and comments, strings, here-documents and here-strings are data) appears in the brief's technical facts (identifiers; a purpose supports nothing; the words after a `command` fact are its arguments), its citations' stored text (claims, quotes, findings, statistics, titles) or the owner's material (stories, POVs, interview answers), a KQL table or ActionType with its exact case in an identifier, a quote or the owner's material, else one `unsupported-snippet-token` finding per name (the name in the message and in `quote`, unless it matches the blocklist or the blocklist is not set up; deterministic; not checked without a brief); every claim maps to a brief claim/stat/finding, a technical fact (`brief_fact`, prompt `factcheck-map.v2`: the sentence that says what a snippet's command or setting does) or a story metric (FACT_CHECK maps them); each cited URL is re-fetched (`services.fetcher`, `allowed_urls` = the brief's citation URLs; passage in memory only) and the claim verified against it (FACT_CHECK, anonymized, tool-free); unreachable sources are findings | none (all block overridably: review, never auto-publish) |
 | 3 confidentiality | blocklist on the exact bytes that ship (`compose_document`, alt texts, asset file names; an unconfigured blocklist is the hard `blocklist-not-configured` finding); `services.classifier` (classifier and mosaic check: industry, counts, vendor stack, geography, timeline); employer forbidden topics | blocklist hits |
-| 4 originality | verbatim text from any one source <= 200 characters across the piece (against the brief's quotes); slop detectors over threshold; minimum density of specifics; embedding novelty (cosine against the last `NOVELTY_CORPUS` published articles >= `ModelPreferences.noveltyMaxSimilarity` fails); no embedder = finding `novelty-unavailable` | verbatim budget |
+| 4 originality | verbatim text from any one source <= 200 characters across the piece (against the brief's quotes, every time a run appears, and the characters of a re-fetched page the body repeats in 60-character runs, each page character once; a technical fact's identifier counts as one character of a run, `domain.research.NameMask`, so code composed from technical facts counts only where it repeats a stored quote or the page itself, never for using the facts' names, even names a quote holds); slop detectors over threshold; minimum density of specifics; embedding novelty (cosine against the last `NOVELTY_CORPUS` published articles >= `ModelPreferences.noveltyMaxSimilarity` fails); no embedder = finding `novelty-unavailable` | verbatim budget |
 | 5 lint | `publish.lint.lint_article(domain.compose.compose_document(meta, body), source_ids=brief citation ids)` errors, converted with `from_publish_finding(f, document, body_start=frontmatter_length(meta))` so spans index the body; links resolve (egress GET, <= `MAX_LINKS_CHECKED`); diagrams render (`render_mermaid_svg` per Mermaid source); standards ids valid (catalog; warn only while the catalog is empty or stale) | dialect errors, diagram failures |
 | 6 owner_signal | at least one usable story or POV in `ownerSignals`, or a verbatim confirmed interview answer (>= 40 characters) in the body | none |
-| 7 outbound | links only to pillar research domains, allowlisted brief citation domains or the site origin (`BW_GATES_SITE_ORIGIN`); no tracking parameters (`domain.hashing.TRACKING_PARAMETERS`, `utm_*`); no raw HTML, iframes or forms; the clearance attestation is valid for this version when required | all |
+| 7 outbound | links only to pillar research domains, allowlisted brief citation domains or the site origin (`BW_GATES_SITE_ORIGIN`), and on a shared code host (`github.com`...) only into a repository an allowlisted citation is in; no tracking parameters (`domain.hashing.TRACKING_PARAMETERS`, `utm_*`); no raw HTML, iframes or forms; the clearance attestation is valid for this version when required | all |
 
 A gate that cannot run (service missing, error) is `skipped`/`error`: never a pass.
 
@@ -1165,7 +1200,21 @@ is saved, nothing goes to CRITIQUE, FACT_CHECK or the classifier), `network` (li
 blocklist findings never echo the term; a blocklist hit (or an unconfigured blocklist) makes no
 model call at all; fact-check passages never stored; stale report discarded; 300 slop findings
 store 50 plus `truncated: 250` and keep every non-overridable blocker; no embedder ->
-originality fails (never passes); gate 5 lints exactly `compose_document`; `GateReport`
+originality fails (never passes); an invented flag, cmdlet, parameter, subcommand, KQL table,
+ActionType or Graph path in code is `unsupported-snippet-token` (whole-name, case-insensitive
+matching, KQL names case-sensitive and never from prose; a Graph placeholder segment, `$(...)`
+included, matches any placeholder; a fact without a version or a leading slash supports both
+versions; another host's `/v1.0/...` is not a Graph path; untagged, indented, `text` and
+`-interactive` blocks, wrapped and launched commands and KQL comment markers inside strings do
+not hide a name; a fact's purpose supports nothing) and names from the facts, the sources' text
+or the owner's material pass, as do generic CLI flags, sign-in commands, PowerShell built-ins,
+functions the snippet defines, a command fact's arguments and hyphenated words in prose; a
+blocklisted name in code never reaches the report; the sentence after a snippet maps to its
+technical fact (`brief_fact`); composed code that uses long fact names many times never trips
+the verbatim budget, against a quote that names them or against the re-fetched page; a page run
+counts once however often the body repeats it; links into GitHub repositories the brief does
+not cite fail gate 7; gate 5 lints exactly
+`compose_document`; `GateReport`
 readiness: auto needs all seven passing on their own, manual accepts allowed overrides only;
 outbound allowlist and tracking parameters; clearance per version.
 
@@ -1399,13 +1448,13 @@ def drafting_request(*, guide: StyleGuide, brief: Brief, bank: StoryBank, interv
 
 | Step | What it does |
 |---|---|
-| `research` | A planned start (article still `planned`) moves it to researching first. Skip when `briefId` is set. Else `create_run(run_id=ResearchRun.id_for_pipeline(articleId, n))` (blocklist-checked; `Conflict` = the run this step already made) + `start_run(parent=ParentRef(job_id, "research"), origin=<this job's origin>)`, then `wait_for_child(ctx, jobs, research_job_id(runId), key="research", prompt="Research is running.")` (also on every resume); failure -> article needs_attention, `JobFailed("research_failed")`; success -> `set_links(briefId, researchRunId)` |
+| `research` | A planned start (article still `planned`) moves it to researching first. Skip when `briefId` is set. Else `create_run(run_id=ResearchRun.id_for_pipeline(articleId, n), owner_urls=<the idea's links: its url, then its sourceUrls, at most 10>)` (blocklist-checked; `Conflict` = the run this step already made) + `start_run(parent=ParentRef(job_id, "research"), origin=<this job's origin>)`, then `wait_for_child(ctx, jobs, research_job_id(runId), key="research", prompt="Research is running.")` (also on every resume); failure -> article needs_attention, `JobFailed("research_failed")`; success -> `set_links(briefId, researchRunId)` |
 | `interview_questions` | Skip when `interview` is `skip` in the input or an answered interview exists. INTERVIEW (anonymized: brief + story gaps; never private text) -> `Interview` (id `Interview.id_for_pipeline(articleId, n)`, pending, `dueAt` = cadence interview due), enqueue `pipeline.interview-expire` (`interview_expire_job_id`, `run_after = dueAt`), article -> interviewing, push "<n> quick questions" -> `/studio/<id>/interview` (only when the create did not hit `Conflict`) |
 | `interview` | `wait_for_input("Answer the interview.", key="interview")`; value `{"interviewId", "skipped"?, "expired"?}`; record `ownerSignals` for answers (none when skipped or expired: drafting goes on with the story bank, and gate 6 decides) |
 | `outline` | article -> drafting. OUTLINE (anonymized) -> outline (structured output, checkpoint) |
 | `draft` | DRAFT streamed (`ctx.delta`), cached prefix; on any of `ai.DISCARD_EVENTS` emit `DRAFT_RESET`; `pipeline_write(markdown, servedBy, reviewOnlyReasons=review_only_reasons(result))`; refusal with no fallback -> needs_attention `refused` |
 | `normalize` | `normalize_markdown` (thread); errors kept as findings; write the normalized body |
-| `critique_revise` | up to `MAX_REVISE_LOOPS`: CRITIQUE (rubric) -> below thresholds -> REVISE -> normalize -> write (loop count checkpointed; `DRAFT_RESET` on discards as in `draft`) |
+| `critique_revise` | up to `MAX_REVISE_LOOPS`: CRITIQUE (rubric) -> below thresholds, or deterministic checks failing (dialect errors, slop over budget, names in code that nothing supports: `gates.unsupported_snippet_tokens` against the brief and the selected stories, POVs and answers) -> REVISE with those checks listed (`<checks>`) -> normalize -> write (loop count checkpointed; `DRAFT_RESET` on discards as in `draft`) |
 | `gates` | article -> gating; `run_gates` + `save_report` |
 | `assets` | Mermaid sources -> `render_mermaid_svg`/`png`, OG (`render_og_image`, 1200x630) -> blobs `articles/<id>/<sha>.<ext>` -> `article.media`. The hero is the owner's uploaded `hero_image` media when there is one, else the OG PNG (role `hero_image`, alt text = title): the same rule as the publish job |
 | `finalize` | `CalibrationFlags{gatedSha256, gatedVersion, gatesPassed, reviewOnly}`. Auto path only if the article is not `purpose=eval`, `report.auto_publish_ready`, not review-only, `auto_publish_decision(...).allowed`, clearance valid: article -> approved with `publish.publishAt = slots.next_article_publish(cadence, after=now, min_lead=timedelta(hours=cadence.min_veto_lead_hours)).utc` and `publish.auto = true`, and enqueue `publish.article` (`enqueue_once(..., publish_job_id(articleId, version), on_conflict="rerun")`, `PublishInput(publish_at=..., auto=True)`, `run_after = publishAt`). Otherwise -> in_review and push "Your article is ready for review". With `parent` set (evals): `finish_child` with `ref = articleId` |
@@ -1428,7 +1477,18 @@ week, origin owner, so research runs Mon-Tue, the interview is due Wed and draft
 answers or the Wed expiry).
 
 **AI.** INTERVIEW, OUTLINE, DRAFT, REVISE, CRITIQUE (all anonymized, tool-free) plus the gates'
-tasks.
+tasks. Prompts `outline.v4`, `draft.v4`, `revise.v4` (`v3` and older stay as they shipped): the
+brief shows its technical facts (``[tf-<n>] <kind> `<identifier>`: <purpose> -> [^src-id]``) and
+the drafter composes fenced snippets (`bash`, `powershell`, `kql`, `http`, `json`, `yaml`,
+`python`) from them alone, with placeholder values (`contoso.com`, `<tenant-id>`) and the
+citation in the sentence right after each snippet; never a command, flag, parameter, table,
+ActionType or setting the brief or the owner's material does not name (a step without a fact
+stays prose). A format whose must-contain list asks for code (the default deep explainer:
+"three or more code or config snippets (CLI, KQL, PowerShell or Graph, JSON or YAML) built from
+the brief's technical facts, when the brief has any") gets several, each a different task; the
+outline plans them by fact id. A name in code comes from a fact's identifier (never its purpose),
+the brief's claims or quotes or the author's material; a KQL table or ActionType from an
+identifier, a quote or the author's material, with the same case.
 
 **Settings.** `PipelineSettings`.
 
@@ -1439,7 +1499,10 @@ runner slot and resumes on answers; expiry resumes it without answers; research 
 (success, failure, and a research child that finishes before the pipeline suspends); a resumed
 `research` or `interview_questions` step reuses the run and the interview (no second push);
 `DRAFT_RESET` on a scripted fallback; who-writes; e2e with fakes: idea -> research ->
-micro-interview -> draft -> gates -> in_review (the full chain is I-6).
+micro-interview -> draft -> gates -> in_review (the full chain is I-6); the research run reads
+every link of the idea as owner URLs; the brief's technical facts reach the drafter in the cached
+prefix; a passing critique still revises while code names something nothing supports, and the
+reviser reads which.
 
 ### W-B2 publish job (`blogwriter.publish`, job part)
 
@@ -2159,10 +2222,10 @@ first and stay usable on a phone.
 | **Today** `/today` | The action inbox: a compact header (one chip per kind: "8 posts", "15 articles", "1 interview"), the most urgent item first ("Up next"), then sections in priority order ("Needs you now": urgent, overdue, due within a day, failures and missed slots; "Draft posts" by slot, under a one-line summary of where the drafts stand; "Articles to review", longest waiting first; "Everything else"), each with "N more" when Up next came from it. Each item says what it is (the post's hook, the article's title, the interview's piece), its facts (kind, pillar, format, slot or how long it has waited), why it needs the owner (a state badge in plain words: "Ready to approve", "2 sentences to confirm", "Slot passed: pick a new time", "Checks out of date", gates failing, "The draft waits for your answers") and one button named for that step ("Review and approve", "Confirm sentences", "Pick a new time", "Pick an earlier time", "Run checks", "Edit the post", "Open Blocklist & policy", "Review", "Answer"), named for its item for screen readers; post links open the composer at that step (`?focus=claims\|checks\|slides\|approval`). Setup items read as actions with their counts ("Save your blocklist of client and internal project names", "Approve stories for the writer to draw on (0 of 10)"); while drafts exist, the blocklist and AI-use items rise to the notices at the top. Beside the inbox once the page is wide enough: reconnect and system notices, quick capture, the reply helper, the week (mode, plan status, scorecard, time budget) and setup items; on a very wide screen each item's state gets a column of its own between what it is and its button. One column on phones: the notices, the inbox, then the rest | `GET /api/today`, `/api/me`, `/api/system/status`; `POST /api/ideas`, `POST /api/stories/intake/redact` + `/check` + `POST /api/povs`; item actions deep-link to their pages; `POST /api/reminders/{id}/dismiss`; snapshot form `POST /api/posts/{id}/snapshots` | yes |
 | Today, Engage panel (sheet in Today; share-target landing `/today?share=` is client-side and confirms before any POST) | Reply and comment helper: paste, angles, draft, lint, finalize; the daily watchlist session | `/api/engagement/items` (+ `angles`, `lint`, `finalize`, `dismiss`), `/api/engagement/watchlist` (+ `engaged`), `/api/engagement/records` | yes |
 | **Calendar / Plan** `/calendar/plan` | Next week's plan (flagship, slots by day with local times, lanes, pillars, spacing warnings), approve; this week's status; drag and drop | `GET/PUT /api/plan/weeks/{weekStart}`, `POST .../generate`, `POST .../approve`, `GET /api/posts?weekPlanId=`, `GET /api/articles?...`, `POST /api/posts/{id}/reslot` | review and approve on phone; drag and drop desktop |
-| Calendar / Ideas `/calendar/ideas` | The ideas inbox (relevance, novelty, lane, angle, time-sensitive badge), accept / snooze / dismiss, "What's your take?" (POV), start a flagship or a quick take, quick search | `GET/POST /api/ideas`, `PUT /api/ideas/{id}`, `POST /api/ideas/{id}/transition`, `POST /api/povs` (+ intake), `POST /api/articles {ideaId}`, `POST /api/posts {lane: quick_take}`, `POST /api/research/quick` | yes (triage) |
+| Calendar / Ideas `/calendar/ideas` | The ideas inbox (relevance, novelty, lane, angle, time-sensitive badge), accept / snooze / dismiss, "What's your take?" (POV), start a flagship or a quick take, quick search. Add an idea and Edit the triage take "Sources": one https link per line, up to 10 with the idea's link (checked in the form, again by the server); the article's research reads them first | `GET/POST /api/ideas`, `PUT /api/ideas/{id}`, `POST /api/ideas/{id}/transition`, `POST /api/povs` (+ intake), `POST /api/articles {ideaId}`, `POST /api/posts {lane: quick_take}`, `POST /api/research/quick` | yes (triage) |
 | Calendar / Availability `/calendar/availability` | Mode per week (normal, light, away) for the next 6 weeks | `GET /api/plan/weeks?from=`, `PUT /api/plan/weeks/{weekStart}/mode` | yes |
 | **Studio** `/studio` | Pieces in progress (articles and standalone posts) by stage, new piece | `GET /api/articles`, `GET /api/posts?lane=native&lane=quick_take`, `POST /api/articles`, `POST /api/posts` | no |
-| Studio / Brief & research `/studio/:id/brief` | Research runs and the brief (summary, findings with citations, stats, counterpoints, angles, hook seeds), quick search sidebar, job timeline | `GET /api/articles/{id}`, `GET/POST /api/research/runs`, `POST .../cancel`, `GET/PUT /api/research/briefs/{id}`, `POST /api/research/quick`, `GET /api/jobs/{id}` + SSE | no |
+| Studio / Brief & research `/studio/:id/brief` | Research runs and the brief (summary, findings with citations, stats, counterpoints, angles, hook seeds, technical facts: kind, the identifier in code type, its purpose and source, each removable), quick search sidebar, job timeline | `GET /api/articles/{id}`, `GET/POST /api/research/runs`, `POST .../cancel`, `GET/PUT /api/research/briefs/{id}`, `POST /api/research/quick`, `GET /api/jobs/{id}` + SSE | no |
 | Studio / Interview `/studio/:id/interview` | Micro or full interview: one question per screen, dictation, the redaction proposal to confirm, skip | `GET /api/interviews?articleId=`, `POST /api/stories/intake/redact`, `/check`, `POST /api/interviews/{id}/answers`, `/skip` | yes |
 | Studio / Draft `/studio/:id/draft` (articles only) | TipTap editor (read-only with the live stream in pipeline and publish states; `draft.reset` clears the streamed text), autosave with If-Match plus `baseVersion` and the conflict dialog (content conflicts only), versions (pinned ones marked), gates panel ("and N more" from `truncated`), selection AI popover, portfolio preview (sandboxed iframe, images inlined), pipeline start/revise, approve and publish, veto, publish status, export, clearance | `GET/PUT /api/articles/{id}`, versions routes, `POST /api/gates/lint` (debounced), `GET /api/articles/{id}/gates`, `POST .../gates/run`, `.../override`, `POST .../pipeline`, `/revise`, `/selection`, `GET .../preview`, `POST /api/media`, `POST .../clearance`, `POST .../approve`, `/publish-now`, `/unpublish`, `GET .../publish-status`, `GET/POST .../veto`, `GET .../export.md`, SSE `delta` | no |
 | Studio / Posts & carousel `/studio/:id/posts` | The LinkedIn composer: feed-card preview at mobile and desktop widths with the fold, escaped-character counter, hook picker, lint panel, chips (pillar, format, lane), carousel slide editor and sandboxed preview, approve | `GET /api/posts?articleId=`, `POST /api/articles/{id}/posts/derive`, `GET/PUT /api/posts/{id}`, `POST .../lint` (live), `/check`, `/claims/confirm`, `/regenerate`, `PUT .../carousel`, `GET .../carousel/preview`, `POST .../render`, `/approve`, `/unapprove`, `/archive`, `POST /api/media` | no (approve works on phone) |
@@ -2361,6 +2424,66 @@ captions).
   `ranges_stale`.
 - Ops: `scripts/crawl-report.sh` runs the documented KQL against the workspace it looks up
   with `az`.
+
+**2026-12-02, revision 10** (technical depth: deeper research, Microsoft's product blogs and code
+on the allowlists, the idea's source links, technical facts and code snippets).
+
+- Research (W-A5): `BW_RESEARCH_MAX_SOURCES` 24 and `BW_RESEARCH_MAX_TOOL_CALLS` 16 by default
+  (were 12 and 8; bounds unchanged). The extract step (`extract.v2`) also keeps short
+  **technical facts** per source: `kind`, the `identifier` exactly as the page shows it (kept
+  only when it is on the page, as a whole name; never a URL or a passage) and a paraphrased
+  `purpose` (refused when it shares a 40-character run with the page, the identifier counting
+  as one character on both sides, so a name in the middle of a copied sentence cannot hide
+  it, and naming no flag, parameter, cmdlet or Graph path the page does not show); an
+  identifier that reads as a sentence is refused (`reads_as_prose`, also in the `Brief`
+  validator). Identifiers and quotes share the source's 200 verbatim characters, identifiers
+  first. `Brief.technicalFacts[]` (`domain.research.BriefTechnicalFact`, at most 100, checked by
+  `check_verbatim_budget`); the audit covers them; `BriefEditIn.removeTechnicalFactIds`, and a
+  removed citation takes its facts. Older briefs read with none.
+- Pillar defaults: `agents` adds `techcommunity.microsoft.com`, `microsoft.com`,
+  `devblogs.microsoft.com`, `microsoft.github.io`, `github.com`; `identity` adds the last four.
+  `allowed_domains` (and `is_allowlisted`, and gate 7) cover subdomains: `microsoft.com` covers
+  every Microsoft subdomain; for research `github.com` covers every repository but not
+  `microsoft.github.io`, while gate 7 allows a link to a shared code host (`SHARED_HOSTS`) only
+  into a repository an allowlisted brief citation is in.
+  Saved pillar settings are not changed: the owner updates them in Library after deploy.
+- Signals (W-A6): `Idea.sourceUrls` (https, deduplicated by `normalize_url`, never the `url`
+  again, blocklist fields `sourceUrls[<i>]`; with `url` at most `MAX_IDEA_SOURCES` = 10) on
+  `IdeaIn` and `IdeaEditIn` (`null` clears); `Idea.owner_urls` and `pipeline.Subject.owner_urls`
+  give the article's research run all of them as owner-typed URLs.
+- Pipeline (W-B1): `outline.v4`, `draft.v4`, `revise.v4`: the brief lists its technical facts
+  and the drafter composes fenced snippets from them (placeholder values, the citation after
+  each, several when the format asks for code) and never invents a name; the revise loop also
+  runs on names in code that nothing supports. The deep explainer's default must-contain item
+  "config or code" becomes "three or more code or config snippets (CLI, KQL, PowerShell or
+  Graph, JSON or YAML) built from the brief's technical facts, when the brief has any" (a brief
+  without facts asks for none; saved format packs keep theirs).
+- Gates (W-A8): gate 2's deterministic part adds `unsupported-snippet-token` (`gates.snippets`):
+  a flag, product cmdlet or parameter, CLI subcommand path, KQL table or ActionType, or Graph
+  path in code (fenced, untagged or indented blocks) that no technical fact's identifier,
+  citation text or owner material has blocks overridably (review, never auto-publish). A fact's
+  purpose supports no name; a KQL table or ActionType needs its exact case in an identifier, a
+  quote or the owner's material; the words after a `command` fact are its arguments. Only a
+  command is a cmdlet (prose such as "Read-Only access" in a text block is not); wrappers,
+  launchers, keywords, comments, strings, here-documents and here-strings are read as the shell
+  reads them; CLI global flags, sign-in and account commands and PowerShell built-ins are not
+  product facts. A Graph path is a `/v1.0` or `/beta` path after a Graph host (or the national
+  clouds' Graph hosts) or with no host: another host's versioned path
+  (`manage.office.com/api/v1.0/...`) is not checked. A name that matches the blocklist (or any
+  name while the blocklist is not set up) is never in the finding's message or `quote`, which a
+  blocklist hit keeps in the report. Gate 2's mapper (`factcheck-map.v2`) also reads the
+  technical facts, so the sentence that says what a snippet does maps to the fact it uses
+  (`brief_fact`) instead of being `claim-unsupported`; `factcheck-map.v1` stays as it shipped.
+  The verbatim budget counts runs shared with stored quotes and the characters of re-fetched
+  pages the body repeats (each page character once: adjacent repeats of a line used to merge
+  into one long run), a technical fact's identifier counting as one character of a run
+  (`domain.research.NameMask`): code composed from technical facts does not count unless it
+  repeats a source's text, even when a quote or the page names the same commands.
+- Gate 7 (W-A8): a link to a shared code host (`gates.outbound.SHARED_HOSTS`) goes only into a
+  repository an allowlisted brief citation is in; listing `github.com` no longer allows links to
+  every repository.
+- Web: the idea capture and triage dialogs have "Sources"; the brief shows its technical facts
+  (removable); `schema.ts` regenerated.
 
 **2026-11-30, revision 6** (search metadata and honest modified dates).
 

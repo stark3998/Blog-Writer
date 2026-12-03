@@ -279,6 +279,47 @@ describe('the Brief tab of an article', () => {
     });
   });
 
+  it('shows the technical facts the code may use, and removes one that looks wrong', async () => {
+    const facts: Schemas['BriefTechnicalFact'][] = [
+      {
+        id: 'tf-1',
+        kind: 'command',
+        identifier: 'Get-MgUserAuthenticationFido2Method',
+        purpose: 'Lists the passkeys registered for one user.',
+        citationId: CITATION_A.id,
+      },
+      { id: 'tf-2', kind: 'portal-path', identifier: 'Entra admin center > Authentication methods', purpose: 'Where the passkey policy lives.', citationId: CITATION_A.id },
+    ];
+    let sent: unknown;
+    setup(
+      articleDoc({ briefId: 'brief-run-1' }),
+      { runs: [runDoc()], briefs: [briefDoc({ technicalFacts: facts })] },
+      http.put(apiUrl('/api/research/briefs/:briefId'), async ({ request }) => {
+        sent = await request.json();
+        return HttpResponse.json(
+          versioned(briefDoc({ technicalFacts: facts.slice(1), editedByOwner: true }), '"etag-2"'),
+        );
+      }),
+    );
+    const { user } = await openArticle();
+    const brief = await screen.findByRole('article', { name: 'Brief' });
+    const section = within(brief).getByRole('region', { name: /^Technical facts/ });
+    await user.click(within(section).getByRole('button', { name: /Technical facts/ }));
+    expect(within(section).getByText('Get-MgUserAuthenticationFido2Method')).toBeInTheDocument();
+    expect(within(section).getByText('Command')).toBeInTheDocument();
+    expect(within(section).getByText('Portal path')).toBeInTheDocument();
+    expect(within(section).getByText('Lists the passkeys registered for one user.')).toBeInTheDocument();
+    expect(within(section).getAllByRole('link', { name: /^Source: Passkeys in Microsoft Entra ID/ })).toHaveLength(2);
+
+    await user.click(within(section).getByRole('button', { name: 'Remove the command Get-MgUserAuthenticationFido2Method' }));
+    await waitFor(() => {
+      expect(sent).toEqual({ removeTechnicalFactIds: ['tf-1'] });
+    });
+    await waitFor(() => {
+      expect(within(brief).queryByText('Get-MgUserAuthenticationFido2Method')).not.toBeInTheDocument();
+    });
+  });
+
   it('adds sources with a new run that starts from the brief and focuses the new link', async () => {
     setup(articleDoc({ status: 'in_review', briefId: 'brief-run-1' }), {
       runs: [runDoc({ ownerUrls: ['https://example.com/mine'] })],

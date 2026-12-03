@@ -3,8 +3,12 @@
 - **Links and images** go only to the article pillar's research domains, to brief citations
   whose domain is allowlisted (``Citation.allowlisted``: on the pillar allowlist or approved by
   the owner) or to the owner's site (``BW_GATES_SITE_ORIGIN``). A domain covers its
-  subdomains. ``#fragment`` and site-relative ``/path`` targets stay on the site. ``mailto:``
-  only for an address at the site's domain. Anything else (``http:``, ``javascript:``, ``data:``,
+  subdomains. A shared host, where anyone publishes under a path (:data:`SHARED_HOSTS`:
+  ``github.com``...), is never a whole domain: on an allowlist it makes sources trusted for
+  research, but a link to it goes only into a repository an allowlisted brief citation is in
+  (the citation URL's ``/<owner>/<repo>``), so a made-up or look-alike repository is refused.
+  ``#fragment`` and site-relative ``/path`` targets stay on the site. ``mailto:`` only for an
+  address at the site's domain. Anything else (``http:``, ``javascript:``, ``data:``,
   ``//host``) is refused.
 - **Links to the site's articles name a live one** (when the live articles were read): a link
   to ``/blog/<slug>``, site-relative or on the site's host, needs a published document for
@@ -19,7 +23,8 @@
 ==========================  ==============================================================
 code                        when
 ==========================  ==============================================================
-``outbound-domain``         a link or image to a host that is not allowed
+``outbound-domain``         a link or image to a host that is not allowed, or to a repository
+                            on a shared host that no allowlisted citation is in
 ``outbound-scheme``         a target that is not https, ``mailto:``, ``#`` or ``/path``
 ``outbound-mailto``         an e-mail address outside the site's domain
 ``outbound-not-live``       a link to one of the site's articles that is not live
@@ -49,22 +54,36 @@ from blogwriter.gates.markdown import HtmlFragment, Link, body_links, raw_html
 from blogwriter.publish.links import SiteLinks, site_links
 
 __all__ = [
+    "SHARED_HOSTS",
     "allowed_domains",
+    "allowed_repositories",
     "clearance_findings",
     "clearance_required",
     "host_allowed",
     "link_findings",
     "policy_findings",
+    "repository_of",
 ]
 
+SHARED_HOSTS: Final = frozenset({"bitbucket.org", "gist.github.com", "github.com", "gitlab.com"})
+"""Code hosts where anyone publishes under ``/<owner>/<repo>``: allowlisting one never allows
+links to all of it (:func:`allowed_repositories`)."""
+_REPOSITORY_SEGMENTS: Final = 2
 _FRAME_TAGS: Final = frozenset({"iframe", "frame", "frameset", "object", "embed", "applet"})
 _FORM_TAGS: Final = frozenset({"form", "input", "button", "select", "textarea", "option"})
+
+
+def _host(name: str) -> str:
+    return name.lower().rstrip(".")
 
 
 def allowed_domains(
     *, pillar: str | None, pillars: PillarSettings, brief: Brief | None, site_host: str | None
 ) -> frozenset[str]:
-    """Host names a link may point to (each covers its subdomains)."""
+    """Host names a link may point to (each covers its subdomains). A link to a shared host
+    itself (:data:`SHARED_HOSTS`), listed or not, goes only into the repositories of
+    :func:`allowed_repositories`; a listed one still covers its other subdomains
+    (``docs.github.com``)."""
     domains: set[str] = set()
     chosen = pillars.get(pillar) if pillar is not None else None
     if chosen is not None:
@@ -73,12 +92,43 @@ def allowed_domains(
         domains.update(citation.domain for citation in brief.citations if citation.allowlisted)
     if site_host:
         domains.add(site_host)
-    return frozenset(domain.lower().rstrip(".") for domain in domains)
+    return frozenset(_host(domain) for domain in domains)
+
+
+def repository_of(url: str, *, segments: int = _REPOSITORY_SEGMENTS) -> str | None:
+    """``<host>/<owner>/<repo>`` (lowercase, at most ``segments`` path segments, ``.git`` cut)
+    of a URL on a shared host, else ``None``."""
+    parts = urlsplit(url)
+    host = _host(parts.hostname or "")
+    if host not in SHARED_HOSTS:
+        return None
+    path = [segment for segment in parts.path.split("/") if segment][:segments]
+    if not path:
+        return None
+    path[-1] = path[-1].removesuffix(".git")
+    return "/".join([host, *(segment.lower() for segment in path)])
+
+
+def allowed_repositories(brief: Brief | None) -> frozenset[str]:
+    """The repositories on shared hosts a link may go into: those of the brief's allowlisted
+    citations (``github.com/<owner>/<repo>``; a citation of an owner's page allows that
+    owner's repositories)."""
+    if brief is None:
+        return frozenset()
+    found = (repository_of(citation.url) for citation in brief.citations if citation.allowlisted)
+    return frozenset(repository for repository in found if repository is not None)
 
 
 def host_allowed(host: str, domains: Collection[str]) -> bool:
-    name = host.lower().rstrip(".")
+    name = _host(host)
     return any(name == domain or name.endswith("." + domain) for domain in domains)
+
+
+def _repository_allowed(url: str, repositories: Collection[str]) -> bool:
+    return any(
+        repository_of(url, segments=size) in repositories
+        for size in range(1, _REPOSITORY_SEGMENTS + 1)
+    )
 
 
 def _ref(url: str) -> str | None:
@@ -113,17 +163,20 @@ def link_findings(
     domains = allowed_domains(
         pillar=text.meta.pillar, pillars=pillars, brief=brief, site_host=site_host
     )
+    repositories = allowed_repositories(brief)
     site = site_links(site_host, live_slugs)
     findings: list[Finding] = []
     for link in body_links(text.body):
-        findings.extend(_check_link(link, domains, site_host))
+        findings.extend(_check_link(link, domains, repositories, site_host))
         if site is not None and link.kind == "link":
             findings.extend(_check_article_link(link, site))
     findings.extend(_html_findings(raw_html(text.body)))
     return findings
 
 
-def _check_link(link: Link, domains: Collection[str], site_host: str | None) -> list[Finding]:
+def _check_link(
+    link: Link, domains: Collection[str], repositories: Collection[str], site_host: str | None
+) -> list[Finding]:
     url = link.url.strip()
     what = "image" if link.kind == "image" else "link"
     if url.startswith("#") or (url.startswith("/") and not url.startswith("//")):
@@ -154,7 +207,19 @@ def _check_link(link: Link, domains: Collection[str], site_host: str | None) -> 
             )
         ]
     findings: list[Finding] = []
-    if not host_allowed(parts.hostname, domains):
+    if _host(parts.hostname) in SHARED_HOSTS:
+        if not _repository_allowed(url, repositories):
+            findings.append(
+                _block(
+                    "outbound-domain",
+                    f"This {what} goes to a repository that no allowlisted brief source is in. "
+                    f"On {_host(parts.hostname)}, link only the repositories the brief cites.",
+                    link.start,
+                    link.end,
+                    _ref(url),
+                )
+            )
+    elif not host_allowed(parts.hostname, domains):
         findings.append(
             _block(
                 "outbound-domain",

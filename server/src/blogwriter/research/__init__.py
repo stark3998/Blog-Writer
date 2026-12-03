@@ -2,8 +2,9 @@
 
 Contract work order W-A5. **No passages are ever persisted**: fetched pages live in memory inside
 one fetch-and-extract step; documents, job checkpoints, events and logs hold claims (with any
-run shared with the passage cut), quotes of at most 200 characters per source, URLs, titles,
-publishers and dates.
+run shared with the passage cut), technical facts (a short identifier the page shows as written
+and a paraphrased purpose), quotes (with the identifiers, at most 200 verbatim characters per
+source), URLs, titles, publishers and dates.
 
 Integration (``blogwriter.main``):
 

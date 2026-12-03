@@ -89,6 +89,11 @@ def test_plan_pillars() -> None:
             "learn.microsoft.com",
             "arxiv.org",
             "cisa.gov",
+            "techcommunity.microsoft.com",
+            "microsoft.com",
+            "devblogs.microsoft.com",
+            "microsoft.github.io",
+            "github.com",
         ],
         "identity": [
             "learn.microsoft.com",
@@ -97,6 +102,10 @@ def test_plan_pillars() -> None:
             "pages.nist.gov",
             "developer.okta.com",
             "help.okta.com",
+            "microsoft.com",
+            "devblogs.microsoft.com",
+            "microsoft.github.io",
+            "github.com",
         ],
         "governance": ["nist.gov", "owasp.org", "iso.org", "eur-lex.europa.eu", "oecd.ai"],
     }
@@ -174,6 +183,13 @@ def test_plan_format_packs() -> None:
         "news-analysis": (900, 1500, "micro_interview"),
     }
     assert packs["framework"].banned == ["AI-invented frameworks"]
+    # A deep explainer shows several snippets, composed from the brief's technical facts, and
+    # only when the brief has any: the draft rules forbid snippets the material does not support.
+    assert any(
+        item.startswith("three or more code or config snippets")
+        and item.endswith(", when the brief has any")
+        for item in packs["deep-explainer"].must_contain
+    )
 
 
 def test_plan_lanes_and_mix_rules() -> None:

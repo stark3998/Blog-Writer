@@ -251,6 +251,7 @@ export function idea(overrides: Partial<Schemas['Idea']> & { id: string }): Sche
     title: 'An idea',
     note: null,
     url: null,
+    sourceUrls: [],
     publisher: null,
     publishedAt: null,
     pillar: null,

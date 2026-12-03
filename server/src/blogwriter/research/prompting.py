@@ -20,12 +20,14 @@ type PromptName = Literal["plan", "search", "extract", "verify", "brief", "quick
 PROMPT_FILES: Final[dict[PromptName, str]] = {
     "plan": "plan.v1",
     "search": "search.v1",
-    "extract": "extract.v1",
+    "extract": "extract.v2",
     "verify": "verify.v1",
     "brief": "brief.v1",
     "quick": "quick.v1",
 }
-"""The current version of each prompt. Bump the file name (never edit a released version)."""
+"""The current version of each prompt. Bump the file name (never edit a released version).
+``extract.v2`` adds technical facts (commands, flags, settings, queries, names) to
+``extract.v1``."""
 
 
 @dataclass(frozen=True, slots=True)

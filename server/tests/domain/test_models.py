@@ -64,6 +64,8 @@ from blogwriter.domain.research import (
     Brief,
     BriefClaim,
     BriefStat,
+    BriefTechnicalFact,
+    NameMask,
     QuickSearch,
     ResearchRun,
     strip_verbatim,
@@ -81,7 +83,7 @@ from blogwriter.domain.settings import (
     LinkedInConnection,
     PillarSettings,
 )
-from blogwriter.domain.signals import Idea, Source
+from blogwriter.domain.signals import MAX_IDEA_SOURCES, Idea, Source, dedupe_source_urls
 from blogwriter.domain.states import (
     ArticleStatus,
     KitState,
@@ -182,6 +184,81 @@ def test_brief_quote_budget_is_200_chars_per_source() -> None:
         Brief.model_validate({**base, "quotes": over})
     with pytest.raises(ValidationError):
         Quote(id="q", citation_id="src-a", text="x" * 201)
+
+
+def fact(fact_id: str, identifier: str, citation_id: str = "src-a") -> BriefTechnicalFact:
+    return BriefTechnicalFact(
+        id=fact_id,
+        kind="flag",
+        identifier=identifier,
+        purpose="What it does, in other words.",
+        citation_id=citation_id,
+    )
+
+
+def test_technical_fact_identifiers_share_the_quote_budget() -> None:
+    base = {
+        "id": "brief-1",
+        "createdAt": NOW,
+        "updatedAt": NOW,
+        "topic": "MCP auth",
+        "pillar": "agents",
+        "executiveSummary": "S",
+        "citations": [citation("src-a"), citation("src-b")],
+    }
+    quotes = [Quote(id="q1", citation_id="src-a", text="x" * 150)]
+    names = [fact("tf-1", "--" + "a" * 23), fact("tf-2", "--" + "b" * 23)]
+    brief = Brief.model_validate({**base, "quotes": quotes, "technicalFacts": names})
+    assert [item.identifier for item in brief.technical_facts] == [
+        names[0].identifier,
+        names[1].identifier,
+    ]
+    with pytest.raises(ValidationError, match="200"):
+        Brief.model_validate(
+            {**base, "quotes": quotes, "technicalFacts": [*names, fact("tf-3", "--c")]}
+        )
+    # Another source has its own budget.
+    Brief.model_validate(
+        {**base, "quotes": quotes, "technicalFacts": [*names, fact("tf-3", "--c", "src-b")]}
+    )
+    with pytest.raises(ValidationError, match="unknown citation"):
+        Brief.model_validate({**base, "technicalFacts": [fact("tf-1", "--x", "src-zzz")]})
+    # Older briefs have no technical facts.
+    assert Brief.model_validate(base).technical_facts == []
+
+
+@pytest.mark.parametrize(
+    "identifier",
+    [
+        " --padded",
+        "two\nlines",
+        "https://graph.microsoft.com/v1.0/users",
+        "x" * 101,
+        "",
+        "Plan the attribute mapping before you migrate applications",
+        "--one --two --three --four --five --six --seven",
+    ],
+)
+def test_a_technical_fact_identifier_is_a_short_name(identifier: str) -> None:
+    with pytest.raises(ValidationError):
+        fact("tf-1", identifier)
+
+
+def test_a_setting_or_portal_path_may_be_a_long_label() -> None:
+    label = "Allow users to remember multifactor authentication on devices they trust"
+    for kind in ("setting", "portal-path"):
+        stored = BriefTechnicalFact(
+            id="tf-1",
+            kind=kind,
+            identifier=label,
+            purpose="Where MFA is remembered.",
+            citation_id="src-a",
+        )
+        assert stored.identifier == label
+    with pytest.raises(ValidationError, match="never a sentence"):
+        BriefTechnicalFact(
+            id="tf-1", kind="value", identifier=label, purpose="x", citation_id="src-a"
+        )
 
 
 def test_brief_references_must_resolve() -> None:
@@ -931,12 +1008,68 @@ def test_claims_lose_verbatim_runs_of_the_passage() -> None:
         verbatim_spans(summary, passage, min_chars=0)
 
 
+def test_a_name_counts_as_one_character_of_a_verbatim_run() -> None:
+    names = NameMask.of(["Get-MgServicePrincipalAppRoleAssignment", "az ad sp list"])
+    quote = "Use Get-MgServicePrincipalAppRoleAssignment to list the app roles an agent holds."
+    code = "Get-MgServicePrincipalAppRoleAssignment -ServicePrincipalId $sp.Id; az  ad\nsp list"
+    assert verbatim_spans(code, quote, min_chars=20) != []  # the name alone is a 39-char run
+    assert verbatim_spans(code, quote, min_chars=20, names=names) == []
+    copied = f"As documented: {quote.upper()}"
+    (span,) = verbatim_spans(copied, quote, min_chars=20, names=names)
+    assert copied[span[0] : span[1]] == quote.upper()  # the span covers the name
+    folded, starts, ends = names.fold(code)
+    assert folded.count("\ue000") == 1  # the longest name gets the first mark
+    assert folded.endswith("\ue001")  # a command's words, whatever the whitespace
+    assert code[starts[0] : ends[0]] == "Get-MgServicePrincipalAppRoleAssignment"
+    # Whole names only: a longer cmdlet is not the shorter one, and text without names folds as
+    # before.
+    assert NameMask.of(["Get-MgUser"]).fold("Get-MgUserMemberOf")[0] == "get-mgusermemberof"
+    assert NameMask().fold("A  B")[0] == "a b"
+
+
 def test_idea_suggested_format_takes_format_packs_and_post_formats() -> None:
     for value in ("deep-dive", "image_card", "carousel"):
         assert sample_document(Idea, suggested_format=value).suggested_format == value
     for bad in ("Image_Card", "image__card", "-x", "x" * 41):
         with pytest.raises(ValidationError):
             sample_document(Idea, suggested_format=bad)
+
+
+def test_an_idea_carries_at_most_ten_links_and_reads_them_url_first() -> None:
+    link = "https://techcommunity.microsoft.com/blog/security/mcp-safety/4543969"
+    repo = "https://github.com/microsoft/agent-governance-toolkit"
+    idea = sample_document(Idea, url=link, source_urls=[repo])
+    assert idea.owner_urls == [link, repo]
+    assert sample_document(Idea).owner_urls == []
+    assert sample_document(Idea, source_urls=[repo]).owner_urls == [repo]
+    # An older document without the field reads as no extra links.
+    stored = idea.to_document()
+    del stored["sourceUrls"]
+    assert Idea.from_document(stored).source_urls == []
+    nine = [f"https://docs.example.org/{index}" for index in range(9)]
+    assert len(sample_document(Idea, url=link, source_urls=nine).owner_urls) == MAX_IDEA_SOURCES
+    with pytest.raises(ValidationError, match="at most 10 links"):
+        sample_document(Idea, url=link, source_urls=[*nine, "https://docs.example.org/9"])
+    with pytest.raises(ValidationError):
+        sample_document(Idea, source_urls=["http://docs.example.org/plain"])
+
+
+def test_source_links_are_deduplicated_by_their_normal_form() -> None:
+    link = "https://learn.microsoft.com/en-us/agent365/cli"
+    assert dedupe_source_urls(
+        link,
+        [
+            "https://LEARN.microsoft.com/en-us/agent365/cli?utm_source=feed",
+            "https://github.com/microsoft/agent-governance-toolkit",
+            " https://github.com/microsoft/agent-governance-toolkit#readme ",
+            "",
+            "https://github.com/microsoft/agent-governance-toolkit/issues",
+        ],
+    ) == [
+        "https://github.com/microsoft/agent-governance-toolkit",
+        "https://github.com/microsoft/agent-governance-toolkit/issues",
+    ]
+    assert dedupe_source_urls(None, [link, link]) == [link]
 
 
 def test_engagement_drafts_have_the_final_reply_budget() -> None:

@@ -21,6 +21,8 @@ import { DialogActions, ResponsiveDialog } from '../components/responsive-dialog
 import { FORMAT_LABEL, LANE_LABEL } from '../lib/labels';
 import type { FormatOption, LanesView, PillarView } from '../lib/settings';
 
+import { cleanSourceUrls, sourceUrlsProblem } from './source-links';
+
 type Idea = components['schemas']['Idea'];
 type IdeaLane = components['schemas']['IdeaLane'];
 
@@ -35,6 +37,21 @@ function serverFieldError(error: unknown, field: string): string | undefined {
   }
   return fieldErrors(error)[field];
 }
+
+/** A refused save's message for the sources field (`sourceUrls`, `sourceUrls[2]`, `sourceUrls.2`). */
+function sourcesServerError(error: unknown): string | undefined {
+  const named = (field: string) => field === 'sourceUrls' || /^sourceUrls[[.]/.test(field);
+  if (confidentialFindings(error).some((finding) => named(finding.field))) {
+    return 'One of these links matches your blocklist. Remove it.';
+  }
+  if (Object.keys(fieldErrors(error)).some(named)) {
+    return 'Use whole https:// links, up to 10 in all with the idea’s link.';
+  }
+  return undefined;
+}
+
+const SOURCES_DESCRIPTION =
+  'One link per line, up to 10 with the link above. The article’s research reads them first.';
 
 function BlocklistNotice({ error }: { error: unknown }) {
   if (!isProblem(error, 'blocklist_not_configured')) return null;
@@ -121,6 +138,7 @@ function CaptureForm({ pillars, lanes, onDone }: { pillars: readonly PillarView[
   const [title, setTitle] = useState('');
   const [note, setNote] = useState('');
   const [url, setUrl] = useState('');
+  const [sources, setSources] = useState('');
   const [pillar, setPillar] = useState(NONE);
   const [lane, setLane] = useState<string>(NONE);
   const [timeSensitive, setTimeSensitive] = useState(false);
@@ -132,21 +150,24 @@ function CaptureForm({ pillars, lanes, onDone }: { pillars: readonly PillarView[
     handles: ['confidential_text', 'validation_failed', 'blocklist_not_configured'],
   });
   const trimmedUrl = url.trim();
+  const link = trimmedUrl === '' ? null : trimmedUrl;
   const local = {
     title: title.trim() === '' ? 'Give the idea a title.' : undefined,
     url: trimmedUrl !== '' && !/^https:\/\/\S+$/i.test(trimmedUrl) ? 'Use an https:// link, or leave it empty.' : undefined,
+    sourceUrls: sourceUrlsProblem(sources, link),
   };
   const errors = {
     title: (submitted ? local.title : undefined) ?? serverFieldError(create.error, 'title'),
     note: serverFieldError(create.error, 'note'),
     url: (submitted ? local.url : undefined) ?? serverFieldError(create.error, 'url'),
+    sourceUrls: (submitted ? local.sourceUrls : undefined) ?? sourcesServerError(create.error),
   };
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     setSubmitted(true);
     const form = event.currentTarget;
-    if (local.title || local.url) {
+    if (local.title || local.url || local.sourceUrls) {
       setTimeout(() => focusFirstInvalid(form), 0);
       return;
     }
@@ -155,7 +176,8 @@ function CaptureForm({ pillars, lanes, onDone }: { pillars: readonly PillarView[
         body: {
           title: title.trim(),
           note: note.trim() === '' ? null : note.trim(),
-          url: trimmedUrl === '' ? null : trimmedUrl,
+          url: link,
+          sourceUrls: cleanSourceUrls(sources, link),
           pillar: pillar === NONE ? null : pillar,
           suggestedLane: lane === NONE ? null : (lane as IdeaLane),
           timeSensitive,
@@ -180,6 +202,17 @@ function CaptureForm({ pillars, lanes, onDone }: { pillars: readonly PillarView[
       </Field>
       <Field label="Link" description="The article or announcement, if there is one." error={errors.url}>
         <Input type="url" inputMode="url" value={url} placeholder="https://" onChange={(event) => { setUrl(event.target.value); }} />
+      </Field>
+      <Field label="Sources" description={SOURCES_DESCRIPTION} error={errors.sourceUrls}>
+        <Textarea
+          value={sources}
+          rows={3}
+          placeholder="https://"
+          spellCheck={false}
+          onChange={(event) => {
+            setSources(event.target.value);
+          }}
+        />
       </Field>
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Pillar">
@@ -234,6 +267,7 @@ interface IdeaFields {
   readonly suggestedLane: IdeaLane | null;
   readonly suggestedFormat: string | null;
   readonly angle: string | null;
+  readonly sourceUrls: readonly string[];
 }
 
 function fieldsOf(idea: Idea): IdeaFields {
@@ -244,7 +278,13 @@ function fieldsOf(idea: Idea): IdeaFields {
     suggestedLane: idea.suggestedLane ?? null,
     suggestedFormat: idea.suggestedFormat ?? null,
     angle: idea.angle ?? null,
+    sourceUrls: idea.sourceUrls ?? [],
   };
+}
+
+function sameField(mine: IdeaFields[keyof IdeaFields], base: IdeaFields[keyof IdeaFields]): boolean {
+  if (Array.isArray(mine) && Array.isArray(base)) return mine.join('\n') === base.join('\n');
+  return mine === base;
 }
 
 function describeFields(fields: IdeaFields | undefined, pillars: readonly PillarView[]): string {
@@ -257,6 +297,7 @@ function describeFields(fields: IdeaFields | undefined, pillars: readonly Pillar
     `Format: ${fields.suggestedFormat ?? 'none'}`,
     `Angle: ${fields.angle ?? 'none'}`,
     `Note: ${fields.note ?? 'none'}`,
+    `Sources: ${fields.sourceUrls.length > 0 ? fields.sourceUrls.join(', ') : 'none'}`,
   ].join('\n\n');
 }
 
@@ -305,6 +346,8 @@ function EditForm({
   const [lane, setLane] = useState<string>(original.suggestedLane ?? NONE);
   const [format, setFormat] = useState(original.suggestedFormat ?? NONE);
   const [angle, setAngle] = useState(original.angle ?? '');
+  const [sources, setSources] = useState(original.sourceUrls.join('\n'));
+  const [submitted, setSubmitted] = useState(false);
   const [theirs, setTheirs] = useState<{ fields: IdeaFields; etag: string | null } | undefined>();
   const conflict = useConflict();
   const save = useApiMutation('put', '/api/ideas/{idea_id}', {
@@ -322,13 +365,16 @@ function EditForm({
     suggestedLane: lane === NONE ? null : (lane as IdeaLane),
     suggestedFormat: format === NONE ? null : format,
     angle: angle.trim() === '' ? null : angle.trim(),
+    sourceUrls: cleanSourceUrls(sources, idea.url ?? null),
   };
   const titleError = title.trim() === '' ? 'The idea needs a title.' : serverFieldError(save.error, 'title');
+  const sourcesProblem = sourceUrlsProblem(sources, idea.url ?? null);
+  const sourcesError = (submitted ? sourcesProblem : undefined) ?? sourcesServerError(save.error);
 
   const changes = (base: IdeaFields) => {
-    const body: Record<string, string | null> = {};
+    const body: Record<string, IdeaFields[keyof IdeaFields]> = {};
     for (const key of Object.keys(mine) as (keyof IdeaFields)[]) {
-      if (mine[key] !== base[key]) body[key] = mine[key];
+      if (!sameField(mine[key], base[key])) body[key] = mine[key];
     }
     return body as components['schemas']['IdeaEditIn'];
   };
@@ -369,6 +415,12 @@ function EditForm({
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
+    setSubmitted(true);
+    if (sourcesProblem) {
+      const form = event.currentTarget;
+      setTimeout(() => focusFirstInvalid(form), 0);
+      return;
+    }
     if (titleError || etag === null) return;
     send(etag, original);
   };
@@ -442,6 +494,25 @@ function EditForm({
       </Field>
       <Field label="Note" error={serverFieldError(save.error, 'note')}>
         <Textarea value={note} maxLength={2000} rows={3} onChange={(event) => { setNote(event.target.value); }} />
+      </Field>
+      <Field
+        label="Sources"
+        description={
+          idea.url
+            ? 'One link per line, up to 10 with the idea’s link. The article’s research reads them first.'
+            : 'One link per line, up to 10. The article’s research reads them first.'
+        }
+        error={sourcesError}
+      >
+        <Textarea
+          value={sources}
+          rows={3}
+          placeholder="https://"
+          spellCheck={false}
+          onChange={(event) => {
+            setSources(event.target.value);
+          }}
+        />
       </Field>
       <BlocklistNotice error={save.error} />
       <DialogActions>

@@ -40,7 +40,8 @@ def run_texts(run: ResearchRun) -> list[str]:
 
 
 def brief_texts(brief: Brief) -> list[str]:
-    """Every text of a brief (summary, findings, stats, lists, claims, quotes, citations)."""
+    """Every text of a brief (summary, findings, stats, lists, claims, quotes, technical facts,
+    citations)."""
     texts: list[str] = [brief.executive_summary, brief.topic]
     if brief.audience:
         texts.append(brief.audience)
@@ -56,6 +57,8 @@ def brief_texts(brief: Brief) -> list[str]:
         if claim.conflict_note:
             texts.append(claim.conflict_note)
     texts.extend(quote.text for quote in brief.quotes)
+    for fact in brief.technical_facts:
+        texts.extend((fact.identifier, fact.purpose))
     for citation in brief.citations:
         texts.extend((citation.url, citation.title))
         if citation.publisher:

@@ -1,9 +1,12 @@
-"""Pure helpers for research output: source URLs, finding lines, claims, quotes, dates, style.
+"""Pure helpers for research output: source URLs, finding lines, claims, quotes, technical
+facts, dates, style.
 
 Everything here is deterministic and in memory. The rules that keep passages out of storage
 live here: :func:`clean_claim` strips every run the claim shares with the passage
-(``domain.research.strip_verbatim``) and :func:`cut_quotes` keeps only verbatim quotes within the
-200-character budget per source.
+(``domain.research.strip_verbatim``), :func:`clean_technical_facts` keeps only short identifiers
+the page really shows, names and never sentences (with paraphrased purposes that name no code
+the page does not show) and :func:`cut_quotes` keeps only verbatim quotes; identifiers and
+quotes share the 200-character budget per source.
 """
 
 from __future__ import annotations
@@ -16,20 +19,36 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from blogwriter.domain.base import (
     HOST_PATTERN,
     PARTIAL_DATE_PATTERN,
+    DomainModel,
     check_https_url,
     sha256_hex,
 )
 from blogwriter.domain.common import MAX_QUOTE_CHARS
 from blogwriter.domain.hashing import TRACKING_PARAMETERS
-from blogwriter.domain.research import MAX_CLAIM_CHARS, strip_verbatim
+from blogwriter.domain.research import (
+    MAX_CLAIM_CHARS,
+    MAX_IDENTIFIER_CHARS,
+    MAX_PURPOSE_CHARS,
+    TechnicalFactKind,
+    reads_as_prose,
+    strip_verbatim,
+    verbatim_spans,
+)
 from blogwriter.linkedin.lint import lint_post
+from blogwriter.research.models import TechnicalFactOut
 
 __all__ = [
+    "MAX_PAGE_FACTS",
     "MIN_CLAIM_CHARS",
+    "MIN_IDENTIFIER_CHARS",
+    "MIN_PURPOSE_CHARS",
     "MIN_QUOTE_CHARS",
+    "TechnicalFactRecord",
     "citation_id_for",
     "clean_claim",
+    "clean_identifier",
     "clean_source_url",
+    "clean_technical_facts",
     "clip",
     "clip_list",
     "cut_quotes",
@@ -48,6 +67,21 @@ MIN_CLAIM_CHARS: Final = 30
 MIN_QUOTE_CHARS: Final = 12
 MIN_CUT_QUOTE_CHARS: Final = 40
 """A quote cut to fit the budget keeps at least this much, or is dropped."""
+MAX_PAGE_FACTS: Final = 10
+"""Technical facts kept per source."""
+MIN_IDENTIFIER_CHARS: Final = 2
+MIN_PURPOSE_CHARS: Final = 8
+_IDENTIFIER_QUOTES: Final = "`'\"\u201c\u201d\u2018\u2019 "
+_IDENTIFIER_MARK: Final = "\ufffc"
+"""Stands in for a fact's identifier, in its purpose and in the passage alike, while the
+purpose is checked for copied runs."""
+_PURPOSE_NAME_RE: Final = re.compile(
+    r"(?<![\w-])(?:--[A-Za-z0-9][\w-]*|-[A-Z][A-Za-z0-9]+"
+    r"|[A-Z][A-Za-z]+-[A-Z][a-z0-9]*[A-Z][A-Za-z0-9]*)(?![\w-])"
+    r"|/(?:v1\.0|beta)(?:/[\w.$@{}<>()':=%~+-]+)+"
+)
+"""Code a purpose may name: a ``--flag``, a ``-Parameter``, a product cmdlet (a ``Verb-Noun``
+whose noun has more than one capital, ``Get-MgUser``; not "Read-Only") or a Graph path."""
 
 _HOST_RE: Final = re.compile(HOST_PATTERN)
 _PARTIAL_DATE_RE: Final = re.compile(PARTIAL_DATE_PATTERN)
@@ -255,6 +289,93 @@ def cut_quotes(quotes: Sequence[str], passage: str, *, budget: int = MAX_QUOTE_C
         remaining -= len(text)
         if remaining < MIN_QUOTE_CHARS:
             break
+    return kept
+
+
+class TechnicalFactRecord(DomainModel):
+    """A technical fact the extract step kept for one source (checkpointed with the source's
+    claims; never page text beyond the short identifier)."""
+
+    kind: TechnicalFactKind
+    identifier: str
+    purpose: str
+
+
+def clean_identifier(raw: str, kind: TechnicalFactKind | None = None) -> str | None:
+    """An identifier as it is stored: whitespace collapsed, wrapping backticks and quotes
+    removed; ``None`` when it is too short, too long (a passage, not a name), a URL or a
+    sentence (``domain.research.reads_as_prose``: verbatim prose is a quote, never a name)."""
+    text = " ".join(raw.split()).strip(_IDENTIFIER_QUOTES)
+    if not MIN_IDENTIFIER_CHARS <= len(text) <= MAX_IDENTIFIER_CHARS or "://" in text:
+        return None
+    if reads_as_prose(text, kind):
+        return None
+    return text
+
+
+def _shown_in(identifier: str, folded_passage: str, *, ignore_case: bool = False) -> bool:
+    """Whether the page shows ``identifier`` exactly (case-sensitive unless ``ignore_case``,
+    whitespace-insensitive) as a whole name: ``--server`` is not shown by ``--server-url``, nor
+    ``Get-MgUser`` by ``Get-MgUserMemberOf``."""
+    before = r"(?<![\w-])" if identifier[0].isalnum() or identifier[0] in "-_" else ""
+    after = r"(?![\w-])" if identifier[-1].isalnum() or identifier[-1] == "_" else ""
+    flags = re.IGNORECASE if ignore_case else 0
+    pattern = before + re.escape(identifier) + after
+    return re.search(pattern, folded_passage, flags) is not None
+
+
+def _clean_purpose(raw: str, identifier: str, folded_passage: str) -> str | None:
+    """A purpose fit to store: one line in the model's own words, naming no code the page does
+    not show. A purpose that repeats a run of the passage (``domain.research.VERBATIM_RUN_CHARS``+,
+    the identifier counting as one character) was copied, not paraphrased, and is refused with
+    its fact; so is one that names a flag, a parameter, a product cmdlet or a Graph path the page
+    never shows (the drafter reads purposes, and a name there would read as a fact).
+
+    The identifier is replaced by the same mark on both sides, so a long name in a purpose does
+    not make a paraphrase look copied, and a copied sentence is still one run across the name
+    (cutting the name out would split it into runs too short to count)."""
+    text = strip_links(" ".join(raw.split()))
+    if len(text) < MIN_PURPOSE_CHARS:
+        return None
+    for match in _PURPOSE_NAME_RE.finditer(text):
+        name = match.group(0).rstrip(".,')")
+        if not _shown_in(name, folded_passage, ignore_case=True):
+            return None
+    marked = text.replace(identifier, _IDENTIFIER_MARK)
+    if verbatim_spans(marked, folded_passage.replace(identifier, _IDENTIFIER_MARK)):
+        return None
+    return clip(text, MAX_PURPOSE_CHARS) or None
+
+
+def clean_technical_facts(
+    facts: Sequence[TechnicalFactOut],
+    passage: str,
+    *,
+    budget: int = MAX_QUOTE_CHARS,
+    limit: int = MAX_PAGE_FACTS,
+) -> list[TechnicalFactRecord]:
+    """The technical facts to keep for one source, in order: each identifier a name (never a
+    sentence) shown on the page as written (never invented or completed by the model), each
+    once, with a paraphrased purpose; together at most ``budget`` verbatim identifier
+    characters (the source's quotes get what is left of the 200) and at most ``limit`` facts."""
+    folded = " ".join(passage.split())
+    kept: list[TechnicalFactRecord] = []
+    seen: set[str] = set()
+    remaining = budget
+    for fact in facts:
+        if len(kept) >= limit:
+            break
+        identifier = clean_identifier(fact.identifier, fact.kind)
+        if identifier is None or identifier in seen or len(identifier) > remaining:
+            continue
+        if not _shown_in(identifier, folded):
+            continue
+        purpose = _clean_purpose(fact.purpose, identifier, folded)
+        if purpose is None:
+            continue
+        seen.add(identifier)
+        kept.append(TechnicalFactRecord(kind=fact.kind, identifier=identifier, purpose=purpose))
+        remaining -= len(identifier)
     return kept
 
 

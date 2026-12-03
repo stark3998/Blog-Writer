@@ -15,14 +15,17 @@ Steps (contract W-A5), each re-entrant:
 ``extract``
     One atomic fetch-and-extract per source (owner URLs first, then allowlisted, at most
     ``MAX_SOURCES``): ``services.fetcher`` reads the page into memory, RESEARCH (tool-free)
-    extracts claims and quotes, every claim loses any run it shares with the passage
-    (``strip_verbatim``) and quotes are kept only verbatim and within 200 characters per source.
-    The checkpoint holds claims and quotes, never the passage; a resumed step re-fetches what is
-    not done. A source that cannot be fetched keeps its search claims only.
+    extracts claims, quotes and technical facts, every claim loses any run it shares with the
+    passage (``strip_verbatim``), a technical fact is kept only when the page shows its
+    identifier as written and its purpose is paraphrased, and identifiers and quotes together
+    stay within 200 verbatim characters per source (identifiers first). The checkpoint holds
+    claims, quotes and facts, never the passage; a resumed step re-fetches what is not done. A
+    source that cannot be fetched keeps its search claims only.
 ``verify``
     SYNTHESIS: deduplication, conflicts, dates against the recency window, statistics (a key
-    statistic needs two independent sources). Citations (``src-<slug>``), claims and quotes are
-    assembled in code, so every reference resolves.
+    statistic needs two independent sources). Citations (``src-<slug>``), claims, quotes and
+    technical facts (``tf-<n>``, one per kind and identifier, the first source's) are assembled
+    in code, so every reference resolves.
 ``brief``
     SYNTHESIS writes the summary, findings, counterpoints, open questions, angles and hook
     seeds; the ``Brief`` (id ``Brief.id_for(runId)``; ``Conflict`` means it is written) and
@@ -62,7 +65,13 @@ from blogwriter.ai.types import Message, Request, Sensitivity, Task, Tool, WebSe
 from blogwriter.core.logging import describe_exception, register_log_fields
 from blogwriter.db import Conflict, NotFound, Store
 from blogwriter.domain.base import DomainModel, to_iso
-from blogwriter.domain.common import MAX_SERVED_BY, Citation, Quote, ServedByRecord
+from blogwriter.domain.common import (
+    MAX_QUOTE_CHARS,
+    MAX_SERVED_BY,
+    Citation,
+    Quote,
+    ServedByRecord,
+)
 from blogwriter.domain.confidentiality import (
     BlocklistNotConfigured,
     ConfidentialText,
@@ -100,13 +109,16 @@ from blogwriter.domain.jobtypes import (
 from blogwriter.domain.ports import FetchRefused, PageFetcher, Services
 from blogwriter.domain.research import (
     MAX_CLAIM_CHARS,
+    MAX_TECHNICAL_FACTS,
     Brief,
     BriefClaim,
     BriefFinding,
     BriefStat,
+    BriefTechnicalFact,
     ResearchRun,
     SearchQuery,
     SourceRef,
+    reads_as_prose,
 )
 from blogwriter.domain.settings import Blocklist, Pillar, PillarSettings
 from blogwriter.domain.states import RESEARCH_MACHINE, ResearchStatus
@@ -114,9 +126,12 @@ from blogwriter.jobs import Job, JobFailed, StepContext
 from blogwriter.notify import emit_alert
 from blogwriter.research.audit import audit_texts, brief_texts, run_texts, scrub_run
 from blogwriter.research.claims import (
+    MAX_PAGE_FACTS,
+    TechnicalFactRecord,
     citation_id_for,
     clean_claim,
     clean_source_url,
+    clean_technical_facts,
     clip,
     clip_list,
     cut_quotes,
@@ -160,6 +175,7 @@ register_log_fields(
     "claim_count",
     "quote_count",
     "citation_count",
+    "fact_count",
 )
 
 STEP_NAMES: Final = ("plan", "search", "extract", "verify", "brief", "audit")
@@ -298,6 +314,7 @@ class SourceRecord(DomainModel):
     page_claims: list[str] = Field(default_factory=list[str])
     search_claims: list[str] = Field(default_factory=list[str])
     quotes: list[str] = Field(default_factory=list[str])
+    technical_facts: list[TechnicalFactRecord] = Field(default_factory=list[TechnicalFactRecord])
 
 
 class ExtractState(JsonPayload):
@@ -310,6 +327,7 @@ class VerifiedState(JsonPayload):
     claims: list[BriefClaim] = Field(default_factory=list[BriefClaim])
     stats: list[BriefStat] = Field(default_factory=list[BriefStat])
     quotes: list[Quote] = Field(default_factory=list[Quote])
+    technical_facts: list[BriefTechnicalFact] = Field(default_factory=list[BriefTechnicalFact])
     served_by: list[ServedByRecord] = Field(default_factory=list[ServedByRecord])
 
 
@@ -604,6 +622,7 @@ class _Material:
     citations: tuple[Citation, ...]
     claims: tuple[_ClaimInput, ...]
     quotes: tuple[Quote, ...]
+    technical_facts: tuple[BriefTechnicalFact, ...] = ()
 
     @classmethod
     def build(cls, run: ResearchRun, extract: ExtractState, *, accessed_at: str) -> _Material:
@@ -611,10 +630,12 @@ class _Material:
         citations: list[Citation] = []
         claims: list[_ClaimInput] = []
         quotes: list[Quote] = []
+        facts: list[BriefTechnicalFact] = []
+        seen_facts: set[tuple[str, str]] = set()
         used_ids: set[str] = set()
         for record in extract.sources:
             texts = [*record.page_claims, *record.search_claims]
-            if not texts and not record.quotes:
+            if not texts and not record.quotes and not record.technical_facts:
                 continue
             if len(citations) >= MAX_CITATIONS:
                 break
@@ -659,7 +680,28 @@ class _Material:
                 if len(quotes) < MAX_BRIEF_QUOTES:
                     quote = Quote(id=f"q-{len(quotes) + 1}", citation_id=citation_id, text=text)
                     quotes.append(quote)
-        return cls(citations=tuple(citations), claims=tuple(claims), quotes=tuple(quotes))
+            for fact in record.technical_facts:
+                key = (fact.kind, fact.identifier)
+                if key in seen_facts or len(facts) >= MAX_TECHNICAL_FACTS:
+                    continue
+                if reads_as_prose(fact.identifier, fact.kind):
+                    continue  # a checkpoint from before the rule: a sentence is never a fact
+                seen_facts.add(key)
+                facts.append(
+                    BriefTechnicalFact(
+                        id=f"tf-{len(facts) + 1}",
+                        kind=fact.kind,
+                        identifier=fact.identifier,
+                        purpose=fact.purpose,
+                        citation_id=citation_id,
+                    )
+                )
+        return cls(
+            citations=tuple(citations),
+            claims=tuple(claims),
+            quotes=tuple(quotes),
+            technical_facts=tuple(facts),
+        )
 
     def prompt_json(self) -> str:
         return json.dumps(
@@ -747,7 +789,11 @@ class _Material:
                 )
             )
         return VerifiedState(
-            citations=list(self.citations), claims=claims, stats=stats, quotes=list(self.quotes)
+            citations=list(self.citations),
+            claims=claims,
+            stats=stats,
+            quotes=list(self.quotes),
+            technical_facts=list(self.technical_facts),
         )
 
 
@@ -879,6 +925,7 @@ def build_brief(
         hook_seeds=styled(clip_list(output.hook_seeds if output else (), 300, 20), ai_tells=True),
         claims=verified.claims,
         quotes=verified.quotes,
+        technical_facts=verified.technical_facts,
         citations=verified.citations,
         webiq_fallback=run.webiq_fallback,
         served_by=list(served_by)[-MAX_SERVED_BY:],
@@ -1286,6 +1333,7 @@ class _RunJob:
             failed_count=sum(record.status == "failed" for record in state.sources),
             claim_count=sum(len(record.page_claims) for record in state.sources),
             quote_count=sum(len(record.quotes) for record in state.sources),
+            fact_count=sum(len(record.technical_facts) for record in state.sources),
         )
         return state.to_json()
 
@@ -1337,10 +1385,15 @@ class _RunJob:
         extraction = value if isinstance(value, SourceExtraction) and not result.refused else None
         page_claims: list[str] = []
         quotes: list[str] = []
+        facts: list[TechnicalFactRecord] = []
         if extraction is not None and extraction.relevant:
             cleaned = (clean_claim(text, passage) for text in extraction.claims[:MAX_PAGE_CLAIMS])
             page_claims = list(dict.fromkeys(text for text in cleaned if text))
-            quotes = cut_quotes(extraction.quotes[:4], passage)
+            # Identifiers first: they are what a technical article is built on. Quotes get the
+            # rest of the source's 200 verbatim characters.
+            facts = clean_technical_facts(extraction.technical_facts[: 2 * MAX_PAGE_FACTS], passage)
+            budget = MAX_QUOTE_CHARS - sum(len(fact.identifier) for fact in facts)
+            quotes = cut_quotes(extraction.quotes[:4], passage, budget=budget)
         kept_search = (clean_claim(text, passage) for text in search_claims)
         record = SourceRecord(
             url=source.url,
@@ -1353,6 +1406,7 @@ class _RunJob:
             page_claims=page_claims,
             search_claims=list(dict.fromkeys(text for text in kept_search if text)),
             quotes=quotes,
+            technical_facts=facts,
         )
         return record, served
 
@@ -1378,6 +1432,7 @@ class _RunJob:
             "verify",
             claim_count=len(verified.claims),
             citation_count=len(verified.citations),
+            fact_count=len(verified.technical_facts),
             count=len(verified.stats),
         )
         return verified.to_json()

@@ -1,0 +1,34 @@
+cff-version: 1.2.0
+title: >-
+  Agent 365 deployment accelerators: companion tooling for Deploying and
+  Governing Enterprise AI Agents with Microsoft Agent 365
+message: >-
+  If you use this software, please cite it using the metadata from this file.
+  Nothing in this repository has been run against a Microsoft 365 tenant; the
+  checks are written from Microsoft's published documentation.
+type: software
+authors:
+  - family-names: Madan
+    given-names: Jatin
+    website: "https://jatinmadan.com"
+repository-code: "https://github.com/"
+url: "https://jatinmadan.com/guides/agent-365"
+abstract: >-
+  Read-only assessment scripts, an acceptance-test record schema and validator,
+  and a KQL evidence pack supporting a practitioner guide to deploying and
+  governing enterprise AI agents with Microsoft Agent 365. The tooling
+  implements a four-leg acceptance-test method in which a control is not
+  considered proven until its refusal is visible in a downstream log and a
+  bypass leg has been attempted.
+keywords:
+  - Microsoft Agent 365
+  - AI agent governance
+  - Microsoft Entra Agent ID
+  - Model Context Protocol
+  - Conditional Access
+  - security acceptance testing
+license: MIT
+version: 0.9.0
+date-released: "2026-12-10"
+# DOI is reserved at release (publication plan decision D3). Until then, cite by URL.
+# doi: 10.5281/zenodo.0000000

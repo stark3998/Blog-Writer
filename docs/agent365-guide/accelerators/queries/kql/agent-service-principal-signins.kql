@@ -1,0 +1,27 @@
+// Title: Service-principal sign-ins for one agent, with failures
+// Purpose: What an agent's identity actually asked for, and how often it was refused. Use this
+//   beside a Conditional Access change: a policy that is working shows up as failures against a
+//   named resource, not as silence.
+// Chapter: 21
+// Test: AT-21.2
+// Tables: EntraIdSpnSignInEvents
+// Retention: Workspace retention. The portal keeps 7 or 30 days depending on licence.
+// Licence: Entra ID P1 or above for the sign-in log retention described in Chapter 11.
+// NotRun: This query has not been run in a tenant.
+// Gap: This table's schema carries no agent column, so an agent cannot be selected here by
+//   agent type or by an Is Agent flag. The query selects one service principal by object ID,
+//   which means it depends on knowing that ID from elsewhere -- the inventory query, or the
+//   portal. That dependency is the gap, not an oversight: filtering the whole table down to
+//   agents is not possible with the columns Microsoft documents here (B31).
+
+EntraIdSpnSignInEvents
+| where Timestamp > ago(7d)
+| where ServicePrincipalId == "<agent-app-id>"
+| summarize
+    Requests = count(),
+    Failures = countif(ErrorCode != 0),
+    ErrorCodes = make_set(ErrorCode, 25),
+    Addresses = dcount(IPAddress)
+    by ServicePrincipalName, ResourceDisplayName, IsManagedIdentity, IsConfidentialClient
+| extend FailureRate = todouble(Failures) / todouble(Requests)
+| order by Requests desc

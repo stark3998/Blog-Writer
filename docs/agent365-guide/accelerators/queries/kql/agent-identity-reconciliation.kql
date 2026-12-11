@@ -1,0 +1,26 @@
+// Title: Agents without an Entra identity
+// Purpose: Split the registry by whether each agent carries an EntraAgentId. An agent the
+//   registry lists but Entra does not know cannot be reached by Conditional Access, cannot be
+//   scoped by an access package, and will not appear in an identity-based control narrative.
+//   The count by platform is the useful shape: a platform that contributes only identity-less
+//   agents is a gap in coverage, not a handful of stragglers.
+// Chapter: 18
+// Test: AT-18.2
+// Tables: AgentsInfo
+// Retention: 30 days. This is a reconciliation snapshot, not a trend; re-run it rather than
+//   querying back over a window that has partly expired.
+// Licence: Agent 365 or Microsoft 365 E7, assigned to a user.
+// NotRun: This query has not been run in a tenant. Whether EntraAgentId is empty or absent for
+//   an agent that has no Entra identity is not stated on the table reference, so the
+//   isnotempty() test is the author's reading and the first run should confirm it.
+
+AgentsInfo
+| where Timestamp > ago(7d)
+| summarize arg_max(Timestamp, *) by AgentId
+| extend HasEntraIdentity = isnotempty(EntraAgentId)
+| extend HasBlueprint = isnotempty(EntraBlueprintId)
+| summarize
+    Agents = count(),
+    Examples = make_set(AgentName, 25)
+    by Platform, LifecycleStatus, HasEntraIdentity, HasBlueprint
+| order by Agents desc

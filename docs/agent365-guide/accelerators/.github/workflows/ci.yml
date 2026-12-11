@@ -1,0 +1,100 @@
+name: checks
+
+# Validates the parts of this repository that can be checked without a tenant:
+# the acceptance-record schema and its validator, the KQL linter, and PowerShell syntax.
+# Nothing here contacts Microsoft 365, and nothing here requires credentials.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -r requirements.txt
+      - name: Validate every acceptance-test card against the schema
+        run: python acceptance/validate_record.py --cards acceptance/cards
+      - name: Lint the KQL pack against cited Microsoft schema pages
+        run: python queries/kql_lint.py --offline queries/kql
+      - name: Unit tests
+        run: python -m pytest tests/ -q
+
+  powershell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse every script (syntax only; nothing is executed)
+        shell: pwsh
+        run: |
+          $bad = 0
+          Get-ChildItem -Recurse -Filter *.ps1 | ForEach-Object {
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              $_.FullName, [ref]$null, [ref]$errors) | Out-Null
+            if ($errors) {
+              Write-Host "::error file=$($_.FullName)::$($errors.Count) parse error(s)"
+              $errors | ForEach-Object { Write-Host "  $($_.Message)" }
+              $bad++
+            }
+          }
+          if ($bad) { exit 1 }
+          Write-Host "All scripts parsed."
+
+      - name: Every script must declare role, access and the chapter it serves
+        shell: pwsh
+        run: |
+          $bad = 0
+          Get-ChildItem -Recurse -Filter *.ps1 | ForEach-Object {
+            $text = Get-Content -Raw $_.FullName
+            foreach ($required in '.ROLE', '.ACCESS', '.CHAPTER', '.NOTRUN') {
+              if ($text -notmatch [regex]::Escape($required)) {
+                Write-Host "::error file=$($_.FullName)::missing $required in the header"
+                $bad++
+              }
+            }
+          }
+          if ($bad) { exit 1 }
+          Write-Host "All headers complete."
+
+      - name: Nothing outside write/ may call a mutating cmdlet
+        shell: pwsh
+        run: |
+          $bad = 0
+          $mutating = 'New-Mg', 'Set-Mg', 'Update-Mg', 'Remove-Mg', 'Invoke-MgGraphRequest\s+-Method\s+(POST|PATCH|PUT|DELETE)'
+          Get-ChildItem -Recurse -Filter *.ps1 |
+            Where-Object { $_.FullName -notmatch '[\\/]write[\\/]' } |
+            ForEach-Object {
+              $text = Get-Content -Raw $_.FullName
+              foreach ($m in $mutating) {
+                if ($text -match $m) {
+                  Write-Host "::error file=$($_.FullName)::mutating call '$m' outside write/"
+                  $bad++
+                }
+              }
+            }
+          if ($bad) { exit 1 }
+          Write-Host "No mutating calls outside write/."
+
+  hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # No tenant identifiers, GUIDs, e-mail addresses or IP addresses, and no claim that
+      # anything here has been run. The check lives in a script rather than inline, because a
+      # scanner written inline in this file would match itself and have to be switched off.
+      - name: No tenant data and no lab-result claims
+        run: python tests/check_hygiene.py

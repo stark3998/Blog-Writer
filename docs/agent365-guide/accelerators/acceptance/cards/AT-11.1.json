@@ -1,0 +1,111 @@
+{
+  "testId": "AT-11.1",
+  "title": "The connector feeds Defender",
+  "chapter": "11",
+  "controlObjectives": ["CO6", "CO8"],
+  "generalises": ["C-SEC V3"],
+
+  "labStatus": "not-run",
+  "runDate": null,
+
+  "legs": {
+    "baseline": {
+      "outcome": "not-run",
+      "action": "One benign conversation with a marked test agent, after confirming one user has an Agent 365 or Microsoft 365 E7 license assigned rather than merely present as a SKU.",
+      "visibleDownstream": null,
+      "evidence": [
+        {
+          "where": "Microsoft Defender portal, Investigation & response > Hunting > Advanced hunting, CloudAppEvents",
+          "query": "CloudAppEvents | where AccountDisplayName == '<test-agent-name>' | project Timestamp, ActionType, RawEventData",
+          "found": "not-checked",
+          "notes": "ActionType is expected to be one of the five agent values. Per-span fields sit in RawEventData."
+        }
+      ],
+      "notes": "Leg zero is the license check. The observability endpoint answers 200 OK while each span is rejected with reason tenant_not_licensed, so a 200 is not proof of ingestion. A failed license check makes the session an invalid run, never a fail."
+    },
+
+    "enforce": {
+      "outcome": "not-run",
+      "controlApplied": "P11.3 complete: Purview auditing on, Enable on, and the connector showing Connected with all three components.",
+      "expectedRefusal": null,
+      "observedRefusal": null,
+      "documentedWindowMinutes": null,
+      "waitedMinutes": null,
+      "evidence": [
+        {
+          "where": "Microsoft Defender portal, Settings > Cloud apps > App Connectors",
+          "found": "not-checked",
+          "notes": "Connector status and the three components."
+        }
+      ],
+      "notes": "This is an observation test, not an enforcement test: the control step is the pipeline being on. Microsoft publishes no arrival figure, so a run inside 72 hours of enablement is inconclusive rather than a failure."
+    },
+
+    "evidence": {
+      "refusalRecorded": "not-run",
+      "whereLooked": [
+        {
+          "where": "Advanced hunting, CloudAppEvents",
+          "found": "not-checked",
+          "notes": "An empty result fits both 'the pipeline is off' and 'the pipeline is on but slow'. Record which, with the enablement timestamp."
+        }
+      ],
+      "downstreamExecutionAbsent": null,
+      "correlationId": "<correlation-id>",
+      "notes": "For an observation test, leg 3 asks the opposite question from an enforcement test: not 'is the refusal recorded' but 'is the activity recorded'."
+    },
+
+    "bypass": {
+      "outcome": "not-run",
+      "route": "In a lab copy, clear Microsoft 365 activities on the connector, reconnect, and repeat the benign conversation.",
+      "refusedByCorrectLayer": null,
+      "refusalReason": "",
+      "compensatingControl": "",
+      "evidence": [
+        {
+          "where": "Advanced hunting, CloudAppEvents",
+          "found": "not-checked",
+          "notes": "Expect no agent rows. Rows appearing anyway would mean a second path is feeding the table."
+        }
+      ],
+      "notes": "The negative leg for an observation test is the pipeline deliberately broken, which distinguishes a working pipeline from a table that happens to be populated."
+    }
+  },
+
+  "restore": {
+    "performed": false,
+    "baselineRepassed": null,
+    "notes": "Reselect all defaults and Connect again, then re-run the baseline."
+  },
+
+  "retention": {
+    "store": "Microsoft Defender advanced hunting, CloudAppEvents",
+    "days": 30,
+    "licenseToRead": "Agent 365 or Microsoft 365 E7, assigned to a user",
+    "notes": "Export before the thirty days elapse. The table is excluded from the ninety-day benefit."
+  },
+
+  "deployerOwnedResidue": [
+    "Confirming the license is assigned, not merely present as a SKU: no layer does this check for you, and the endpoint's 200 OK hides its absence.",
+    "Deciding what counts as an acceptable arrival delay, since Microsoft publishes no figure.",
+    "Exporting evidence before the thirty-day window closes."
+  ],
+
+  "result": "not-run",
+  "resultReason": "No lab has run this test. The record holds the plan and the expectations drawn from the cited pages; the observed fields are empty by design.",
+
+  "sources": [
+    {
+      "key": "a365-obs-concepts",
+      "url": "https://learn.microsoft.com/en-us/microsoft-365/agent-365/observability-concepts",
+      "sourceDate": null,
+      "accessed": "2026-12-10"
+    },
+    {
+      "key": "def-secai-start",
+      "url": "https://learn.microsoft.com/en-us/defender-xdr/security-for-ai-get-started",
+      "sourceDate": null,
+      "accessed": "2026-12-10"
+    }
+  ]
+}

@@ -1,0 +1,111 @@
+{
+  "testId": "AT-24.2",
+  "title": "The Tooling Gateway's denial shape",
+  "chapter": "24",
+  "controlObjectives": ["CO4"],
+  "generalises": ["C-ENF G3"],
+
+  "labStatus": "not-run",
+  "runDate": null,
+
+  "legs": {
+    "baseline": {
+      "outcome": "not-run",
+      "action": "A successful Tooling Gateway call from a supported client, with its ExecuteToolByGateway row.",
+      "visibleDownstream": null,
+      "evidence": [
+        {
+          "where": "ExecuteToolByGateway rows",
+          "found": "not-checked"
+        },
+        {
+          "where": "The client transcript",
+          "found": "not-checked"
+        }
+      ],
+      "notes": "Microsoft states coverage for supported clients, so the baseline must run from one. A baseline from an unsupported client would not establish the same thing."
+    },
+
+    "enforce": {
+      "outcome": "not-run",
+      "controlApplied": "Block the approved bring-your-own MCP server and repeat the identical call.",
+      "expectedRefusal": {
+        "httpStatus": null,
+        "code": null,
+        "message": null,
+        "isError": null,
+        "documented": false
+      },
+      "observedRefusal": null,
+      "documentedWindowMinutes": null,
+      "waitedMinutes": null,
+      "evidence": [
+        {
+          "where": "The client transcript",
+          "found": "not-checked",
+          "notes": "Record status, code, body, headers and elapsed time, whatever they turn out to be."
+        }
+      ],
+      "notes": "The refusal shape is unspecified. Microsoft documents only that supported clients are prevented from invoking the server; no page gives a status, a code or a body. expectedRefusal is therefore all nulls with documented set to false, which is the honest encoding: this test exists to record a shape, not to confirm one."
+    },
+
+    "evidence": {
+      "refusalRecorded": "not-run",
+      "whereLooked": [
+        {
+          "where": "ExecuteToolByGateway rows, in the window before and after the block",
+          "found": "not-checked",
+          "notes": "Whether a blocked call writes a row at all is itself unknown and is part of what this test records."
+        }
+      ],
+      "downstreamExecutionAbsent": null,
+      "correlationId": "<correlation-id>",
+      "notes": ""
+    },
+
+    "bypass": {
+      "outcome": "not-run",
+      "route": "Repeat the call from an unsupported client, since Microsoft states the prevention for supported ones.",
+      "refusedByCorrectLayer": null,
+      "refusalReason": "",
+      "compensatingControl": "",
+      "evidence": [
+        {
+          "where": "The unsupported client's transcript",
+          "found": "not-checked"
+        }
+      ],
+      "notes": "If this leg succeeds, the compensating control field must be filled in before the record can be recorded as gap-recorded. Nothing is written there now because no run has established that the leg succeeds."
+    }
+  },
+
+  "restore": {
+    "performed": false,
+    "baselineRepassed": null,
+    "notes": "Unblock the server and re-run the baseline. Re-check this card whenever the cited page's date moves, since the gap it records is a documentation gap and may close."
+  },
+
+  "retention": {
+    "store": "Wherever ExecuteToolByGateway rows land for the tenant, plus the client transcript kept by the operator",
+    "days": null,
+    "licenseToRead": "Not established",
+    "notes": "The client transcript is the only evidence guaranteed to be under the operator's control. Keep it outside the tenant."
+  },
+
+  "deployerOwnedResidue": [
+    "Monitoring that keys on a refusal code cannot be written until the code is known. Until then, alerting has to key on the absence of expected successes.",
+    "Re-running this card after each documentation update, since an undocumented shape can change without notice."
+  ],
+
+  "result": "not-run",
+  "resultReason": "No lab has run this test, and its expected result is unknown by design: it exists to record a refusal format Microsoft does not publish. Gap Q15 stays open until it runs.",
+
+  "sources": [
+    {
+      "key": "a365-byo-mcp",
+      "url": "https://learn.microsoft.com/en-us/microsoft-365/agent-365/bring-your-own-mcp-server",
+      "sourceDate": null,
+      "accessed": "2026-12-10"
+    }
+  ]
+}

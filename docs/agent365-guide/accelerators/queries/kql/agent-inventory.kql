@@ -1,0 +1,32 @@
+// Title: Standing agent inventory
+// Purpose: The current state of every agent the registry knows about, one row each, with the
+//   fields that decide who owns it, what it can reach and whether it has an Entra identity.
+// Chapter: 18
+// Test: AT-18.1
+// Tables: AgentsInfo
+// Retention: AgentsInfo is held 30 days and is excluded from the 90-day benefit. Export before
+//   relying on this as a historical record.
+// Licence: Agent 365 or Microsoft 365 E7, assigned to a user.
+// NotRun: This query has not been run in a tenant. The column names come from the AgentsInfo
+//   table reference; the result shape has not been confirmed against live data.
+
+AgentsInfo
+| where Timestamp > ago(7d)
+| summarize arg_max(Timestamp, *) by AgentId
+| project
+    Timestamp,
+    AgentName,
+    AgentId,
+    Platform,
+    EntraAgentId,
+    EntraBlueprintId,
+    LifecycleStatus,
+    PublishedStatus,
+    Availability,
+    ToolsAuthenticationType,
+    Owners,
+    DeclaredTools,
+    McpServers,
+    ConnectedAgents,
+    Permissions
+| order by AgentName asc

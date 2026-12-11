@@ -1,0 +1,26 @@
+// Title: Is the evidence pipeline alive?
+// Purpose: Daily counts of agent activity reaching CloudAppEvents, so a pipeline that stopped
+//   is visible as a gap in the series rather than as an empty result nobody questioned. This is
+//   the query that makes AT-11.1's distinction usable: an empty result fits both "the pipeline
+//   is off" and "the pipeline is on and nothing happened", and only a series tells them apart.
+// Chapter: 11
+// Test: AT-11.1
+// Tables: CloudAppEvents
+// Retention: 30 days. Run this weekly and keep the output, or the evidence that the pipeline was
+//   working last month expires on the same clock as the activity it recorded.
+// Licence: Agent 365 or Microsoft 365 E7, assigned to a user. Without an assigned licence the
+//   observability endpoint answers 200 OK while each span is rejected, so a healthy-looking
+//   ingestion path can still produce no rows here.
+// NotRun: This query has not been run in a tenant. Microsoft publishes no arrival figure for
+//   this table, so a thin most-recent day is inconclusive rather than a failure, and a run
+//   inside 72 hours of enablement establishes nothing.
+
+CloudAppEvents
+| where Timestamp > ago(14d)
+| where AccountDisplayName == "<test-agent-name>"
+| summarize
+    AgentRows = count(),
+    Kinds = make_set(ActionType, 25),
+    Apps = make_set(Application, 10)
+    by Day = bin(Timestamp, 1d)
+| order by Day asc

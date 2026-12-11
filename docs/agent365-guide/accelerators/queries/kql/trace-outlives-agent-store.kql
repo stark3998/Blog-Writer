@@ -1,0 +1,32 @@
+// Title: One trace, read after the agent store has dropped it
+// Purpose: Retrieve a single run by TraceId from Application Insights on day 31, when Agent 365's
+//   own 30-day store has already deleted its copy. This is the read half of AT-11.4; the write
+//   half is a workspace retention raised above 30 days BEFORE the run happened, which cannot be
+//   applied retroactively.
+// Chapter: 11
+// Test: AT-11.4
+// Tables: OTelSpans
+// Retention: Workspace retention, set by P11.5. If that was not raised before the traced run,
+//   this query returns nothing on day 31 and the test is invalid rather than failed.
+// Licence: Ingestion is billed to the customer. Reading needs access to the workspace.
+// NotRun: This query has not been run in a tenant. The guide's P11.6 cites Microsoft's own
+//   sample over this table; the projection below is the author's, and which of these columns is
+//   populated for an agent span has not been confirmed.
+
+OTelSpans
+| where TimeGenerated > ago(45d)
+| where TraceId == "<trace-id>"
+| project
+    TimeGenerated,
+    TraceId,
+    SpanId,
+    ParentSpanId,
+    Name,
+    Kind,
+    ServiceName,
+    DurationMs,
+    Success,
+    StatusCode,
+    StatusMessage,
+    Attributes
+| order by TimeGenerated asc

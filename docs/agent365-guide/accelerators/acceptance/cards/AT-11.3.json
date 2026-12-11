@@ -1,0 +1,122 @@
+{
+  "testId": "AT-11.3",
+  "title": "Retention guard: agent history does not outlive its store",
+  "chapter": "11",
+  "controlObjectives": ["CO8"],
+  "generalises": ["C-DISC V15"],
+
+  "labStatus": "not-run",
+  "runDate": null,
+
+  "legs": {
+    "baseline": {
+      "outcome": "not-run",
+      "action": "Leg zero first: establish whether AgentsInfo can be retained outside Defender XDR at all, from Table management > Retention, and whether streaming carries it. If neither route exists, the card stops here and records not-run with a structural reason. Then record a test agent's Active status and the date.",
+      "visibleDownstream": null,
+      "evidence": [
+        {
+          "where": "Defender XDR, Settings > Microsoft Defender XDR > Table management > Retention",
+          "found": "not-checked",
+          "notes": "Leg zero. A route that does not exist is not a failure of the control; it is a test that cannot be run."
+        },
+        {
+          "where": "Advanced hunting, AgentsInfo",
+          "query": "AgentsInfo | where AgentName == '<test-agent-name>' | project Timestamp, AgentId, AgentStatus",
+          "found": "not-checked"
+        }
+      ],
+      "notes": "This card reads on day 31, so the baseline must capture enough on day 0 to be re-queried a month later without relying on anything that itself expires."
+    },
+
+    "enforce": {
+      "outcome": "not-run",
+      "controlApplied": "P11.4 and P11.5 complete, then delete the test agent in the Microsoft 365 admin center.",
+      "expectedRefusal": null,
+      "observedRefusal": null,
+      "documentedWindowMinutes": 44640,
+      "waitedMinutes": null,
+      "evidence": [
+        {
+          "where": "Advanced hunting, AgentsInfo, queried on day 31",
+          "found": "not-checked"
+        }
+      ],
+      "notes": "The documented window is the thirty-day retention of AgentsInfo, expressed in minutes. Reading before it closes cannot distinguish 'retained as designed' from 'not yet expired', so an early read makes the run invalid rather than failed. This is the one card in the set where the window check does real work."
+    },
+
+    "evidence": {
+      "refusalRecorded": "not-run",
+      "whereLooked": [
+        {
+          "where": "Advanced hunting, AgentsInfo",
+          "found": "not-checked",
+          "notes": "Expected empty on day 31: the table is held thirty days and excluded from the ninety-day benefit."
+        },
+        {
+          "where": "Microsoft Purview audit search",
+          "found": "not-checked",
+          "notes": "The lifecycle events are expected to remain here after the hunting history has gone. Both halves are the finding: the history expires, the lifecycle record does not."
+        },
+        {
+          "where": "The Sentinel analytics or lake tier",
+          "found": "not-checked"
+        }
+      ],
+      "downstreamExecutionAbsent": null,
+      "correlationId": null,
+      "notes": "correlationId is null rather than a placeholder because this card correlates by agent identifier and date, not by a per-request correlation ID."
+    },
+
+    "bypass": {
+      "outcome": "not-run",
+      "route": "The day-31 query must return empty. If it returns rows, either the exception is not applying or extended retention is on.",
+      "refusedByCorrectLayer": null,
+      "refusalReason": "",
+      "compensatingControl": "",
+      "evidence": [
+        {
+          "where": "Advanced hunting, AgentsInfo, day 31",
+          "found": "not-checked"
+        }
+      ],
+      "notes": "Record any shortening of the window as carefully as any lengthening: the thirty-day grace period can fake a pass, because data that was going to expire anyway looks the same as data the control expired."
+    }
+  },
+
+  "restore": {
+    "performed": false,
+    "baselineRepassed": null,
+    "notes": "Nothing to restore; the test deletes an agent it created. Archive both result sets outside the tenant before day 31, because the evidence for this card expires on the same schedule as the thing it measures."
+  },
+
+  "retention": {
+    "store": "Defender advanced hunting, AgentsInfo",
+    "days": 30,
+    "licenseToRead": "Agent 365 or Microsoft 365 E7",
+    "notes": "Excluded from the ninety-day benefit. Purview audit keeps the lifecycle events on its own schedule."
+  },
+
+  "deployerOwnedResidue": [
+    "Archiving the day-0 and day-31 result sets outside the tenant. The evidence for this card expires on the same thirty-day clock as its subject, so a record kept only in the tenant destroys itself.",
+    "Deciding whether thirty days of agent history meets the organisation's own retention obligation, which no Microsoft layer evaluates.",
+    "Re-running the card after any retention change, since a shortened window produces the same empty result as a working control."
+  ],
+
+  "result": "not-run",
+  "resultReason": "No lab has run this test. If leg zero establishes that no retention route exists for AgentsInfo, the correct recorded result stays not-run with notLabTestableReason filled in, rather than fail.",
+
+  "sources": [
+    {
+      "key": "def-retention",
+      "url": "https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-limits",
+      "sourceDate": null,
+      "accessed": "2026-12-10"
+    },
+    {
+      "key": "pv-audit-enable",
+      "url": "https://learn.microsoft.com/en-us/purview/audit-log-enable-disable",
+      "sourceDate": null,
+      "accessed": "2026-12-10"
+    }
+  ]
+}

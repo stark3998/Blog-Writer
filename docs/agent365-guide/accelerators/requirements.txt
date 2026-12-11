@@ -1,0 +1,5 @@
+# Python dependencies for the acceptance-record validator and the KQL linter.
+# Pinned to a minor version: this repository version-pins rather than tracking latest,
+# so a reader running it a year from now gets the behavior the guide describes.
+jsonschema>=4.20,<5
+pytest>=8.0,<9

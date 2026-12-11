@@ -1,0 +1,144 @@
+{
+  "testId": "AT-24.1",
+  "title": "Two denial shapes from one gateway",
+  "chapter": "24",
+  "controlObjectives": ["CO4", "CO8"],
+  "generalises": ["C-ENF G1", "C-ENF G2", "C-ENF G17"],
+
+  "labStatus": "not-run",
+  "runDate": null,
+
+  "legs": {
+    "baseline": {
+      "outcome": "not-run",
+      "action": "The same tools/call succeeding through the gateway, with its status, headers, body and the matching backend log line recorded.",
+      "visibleDownstream": null,
+      "evidence": [
+        {
+          "where": "The backend server's own log",
+          "found": "not-checked",
+          "notes": "The baseline is only a baseline if the call reached the backend. Recording the gateway's 200 alone would not establish that."
+        },
+        {
+          "where": "Azure Monitor, requests table on the API Management resource",
+          "found": "not-checked"
+        }
+      ],
+      "notes": "Record headers and body verbatim: the enforced leg is distinguished from the baseline by body content, not only by status."
+    },
+
+    "enforce": {
+      "outcome": "not-run",
+      "controlApplied": "P24.3: block the server, repeat the call, unblock; then block one tool, repeat the call to it and to a sibling tool on the same server.",
+      "expectedRefusal": {
+        "httpStatus": 403,
+        "code": "AccessBlockedByGateway",
+        "message": null,
+        "isError": null,
+        "documented": true
+      },
+      "observedRefusal": null,
+      "documentedWindowMinutes": null,
+      "waitedMinutes": null,
+      "evidence": [
+        {
+          "where": "The response to the blocked server call",
+          "found": "not-checked",
+          "notes": "Expected 403 with AccessBlockedByGateway."
+        },
+        {
+          "where": "The response to the blocked tool call",
+          "found": "not-checked",
+          "notes": "Expected 200 with ToolNotAvailable in the body. A tool-level block returns 200 with an error body, so status alone is not the signal. This is the second denial shape and the reason this test exists."
+        },
+        {
+          "where": "The response to the sibling tool call",
+          "found": "not-checked",
+          "notes": "Expected unchanged. A sibling that also fails means the block reached wider than the tool."
+        }
+      ],
+      "notes": "Microsoft publishes no propagation window for either gateway, so documentedWindowMinutes is null and the run cannot be invalidated on timing. Record the elapsed time anyway; it is the only data anyone has."
+    },
+
+    "evidence": {
+      "refusalRecorded": "not-run",
+      "whereLooked": [
+        {
+          "where": "Azure Monitor, requests table with the API Management MCP dimensions",
+          "found": "not-checked"
+        },
+        {
+          "where": "The backend server's log",
+          "found": "not-checked",
+          "notes": "The decisive check: the refusal is only a refusal if the backend never executed the tool. A refusal with a matching backend execution is a fail, because the gateway answered after the tool ran."
+        },
+        {
+          "where": "ExecuteToolByGateway rows",
+          "found": "not-checked"
+        }
+      ],
+      "downstreamExecutionAbsent": null,
+      "correlationId": "<correlation-id>",
+      "notes": "Pair each gateway response with the backend log by correlation ID. Matching on timestamps alone will not survive a busy backend."
+    },
+
+    "bypass": {
+      "outcome": "not-run",
+      "route": "Call the backend server's own URL directly while the gateway block is in place.",
+      "refusedByCorrectLayer": null,
+      "refusalReason": "",
+      "compensatingControl": "Close the direct-to-backend path at the network or the backend's own authentication, as Chapter 25 sets out. A gateway cannot refuse a request it never receives.",
+      "evidence": [
+        {
+          "where": "The direct call's response and the backend log",
+          "found": "not-checked"
+        }
+      ],
+      "notes": "This bypass is expected to succeed. That success is the finding, recorded as gap B1, and the record must come out as gap-recorded rather than pass. A compensating control is stated above because one exists; where none existed, the field would have to say so explicitly."
+    }
+  },
+
+  "restore": {
+    "performed": false,
+    "baselineRepassed": null,
+    "notes": "Unblock the tool, then the server, then re-run the baseline. Order matters: the server must be unblocked before any dependent plugin."
+  },
+
+  "retention": {
+    "store": "Azure Monitor on the API Management resource, plus the backend server's own log",
+    "days": null,
+    "licenseToRead": "Reader on the API Management resource; whatever the backend's own log requires",
+    "notes": "Retention follows the workspace and the backend, not Agent 365. Confirm both before the run, not after."
+  },
+
+  "deployerOwnedResidue": [
+    "The direct-to-backend path. The gateway blocks what passes through it and nothing else.",
+    "Argument-level checks. A tool that is allowed is allowed with any arguments the caller sends.",
+    "A deny-by-default tool list on a custom server: blocking a tool at the gateway does not remove it from the server's own tools/list.",
+    "Monitoring that keys on HTTP status will not see the tool-level denial at all, because it returns 200."
+  ],
+
+  "result": "not-run",
+  "resultReason": "No lab has run this test. The expectations come from the cited pages; the observed fields are empty by design.",
+
+  "sources": [
+    {
+      "key": "a365-tools-manage",
+      "url": "https://learn.microsoft.com/en-us/microsoft-365/agent-365/manage-tools",
+      "sourceDate": null,
+      "accessed": "2026-12-10"
+    },
+    {
+      "key": "a365-byo-mcp",
+      "url": "https://learn.microsoft.com/en-us/microsoft-365/agent-365/bring-your-own-mcp-server",
+      "sourceDate": null,
+      "accessed": "2026-12-10"
+    },
+    {
+      "key": "apim-monitor-mcp",
+      "url": "https://learn.microsoft.com/en-us/azure/api-management/monitor-mcp-servers",
+      "sourceDate": null,
+      "accessed": "2026-12-10"
+    }
+  ]
+}

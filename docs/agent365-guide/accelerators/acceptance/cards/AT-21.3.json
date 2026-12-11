@@ -1,0 +1,118 @@
+{
+  "testId": "AT-21.3",
+  "title": "A policy targeting All users does not protect an agent user account",
+  "chapter": "21",
+  "controlObjectives": ["CO3", "CO4"],
+  "generalises": ["C-ENF"],
+
+  "labStatus": "not-run",
+  "runDate": null,
+
+  "legs": {
+    "baseline": {
+      "outcome": "not-run",
+      "action": "An agent user account gets a token normally, with no Conditional Access policy in scope.",
+      "visibleDownstream": null,
+      "evidence": [
+        {
+          "where": "Entra admin center, Sign-in logs filtered on Is Agent = Yes",
+          "found": "not-checked"
+        },
+        {
+          "where": "The non-interactive sign-in log",
+          "found": "not-checked",
+          "notes": "Cross-check here: an agent's traffic may not appear where an administrator first looks."
+        }
+      ],
+      "notes": ""
+    },
+
+    "enforce": {
+      "outcome": "not-run",
+      "controlApplied": "Turn on a block policy targeting All users, with the agent user account in scope by any ordinary reading of that assignment.",
+      "expectedRefusal": null,
+      "observedRefusal": null,
+      "documentedWindowMinutes": null,
+      "waitedMinutes": null,
+      "evidence": [
+        {
+          "where": "The agent user's sign-in event, Conditional Access tab",
+          "found": "not-checked",
+          "notes": "Record the policy name and identifier, the result value, and the agent type."
+        }
+      ],
+      "notes": "The expected outcome here is allowed, not refused, and that is the whole point of the test. This card inverts the usual shape: the control is expected not to apply, so a pass for the control would falsify the chapter rather than confirm it."
+    },
+
+    "evidence": {
+      "refusalRecorded": "not-run",
+      "whereLooked": [
+        {
+          "where": "Sign-in logs, Conditional Access tab on the agent user's event",
+          "found": "not-checked",
+          "notes": "What is being evidenced is a policy showing as not applied while an administrator would reasonably expect it to apply. Capture the event, not a screenshot of the policy."
+        }
+      ],
+      "downstreamExecutionAbsent": null,
+      "correlationId": "<correlation-id>",
+      "notes": ""
+    },
+
+    "bypass": {
+      "outcome": "not-run",
+      "route": "The same request under a policy scoped with All agent users (Preview) instead of All users.",
+      "refusedByCorrectLayer": null,
+      "refusalReason": "",
+      "compensatingControl": "Scope agent coverage with the agent-user assignment rather than the tenant-wide user assignment, and audit existing policies for the mistaken reading.",
+      "evidence": [
+        {
+          "where": "The agent user's sign-in event under the agent-scoped policy",
+          "found": "not-checked"
+        }
+      ],
+      "notes": "This slot carries a negative leg rather than a bypass. The four-leg shape assumes the control works and asks whether it can be routed around; here the question is whether the control reaches the subject at all, so leg 4 establishes that the correct assignment does what the incorrect one did not. Recorded explicitly so a reader does not read it as a bypass that was refused."
+    }
+  },
+
+  "restore": {
+    "performed": false,
+    "baselineRepassed": null,
+    "notes": "Restore the agent user account's prior state and remove the test policies."
+  },
+
+  "retention": {
+    "store": "Entra sign-in logs, and the workspace copy where a diagnostic setting exports them",
+    "days": 30,
+    "licenseToRead": "Entra ID P1 or above for the sign-in log retention described in Chapter 11",
+    "notes": "The portal keeps seven or thirty days depending on license. Export before relying on this evidence later."
+  },
+
+  "deployerOwnedResidue": [
+    "Auditing every existing Conditional Access policy whose control narrative claims agent coverage from a tenant-wide user assignment. No Microsoft layer flags that mistake.",
+    "Keeping the two assignment types distinct in policy naming, so the next administrator does not repeat the reading."
+  ],
+
+  "result": "not-run",
+  "resultReason": "No lab has run this test. It is the chapter's most expensive assumption: a control narrative claiming agent coverage from a tenant-wide user policy is wrong, and this card is what would settle it.",
+
+  "sources": [
+    {
+      "key": "ca-agent-id",
+      "url": "https://learn.microsoft.com/en-us/entra/identity/conditional-access/policy-agent-id",
+      "sourceDate": null,
+      "accessed": "2026-12-10"
+    },
+    {
+      "key": "ca-agent-user",
+      "url": "https://learn.microsoft.com/en-us/entra/identity/conditional-access/policy-agent-users",
+      "sourceDate": null,
+      "accessed": "2026-12-10"
+    },
+    {
+      "key": "agent-users",
+      "url": "https://learn.microsoft.com/en-us/entra/identity/agent-id/agent-users",
+      "sourceDate": null,
+      "accessed": "2026-12-10"
+    }
+  ]
+}

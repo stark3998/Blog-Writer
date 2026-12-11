@@ -1,0 +1,43 @@
+// Title: Agents carrying risk, with the detections behind it
+// Purpose: Every agent ID Protection currently holds at a risk level, joined to the detections
+//   that produced it. The join matters: a risk level with no detection behind it in the window
+//   is either an older detection that has aged out of the query or a state set by hand with
+//   Confirm compromise, and those call for different responses.
+// Chapter: 21
+// Test: AT-21.6
+// Tables: AADRiskyAgents, AADAgentRiskEvents
+// Retention: Workspace retention, which is whatever P11.5 set. These tables arrive by diagnostic
+//   setting, so rows exist only from the day that setting was created.
+// Licence: The ID Protection licensing described in Chapter 1. Dynamic agent risk needs E7.
+// NotRun: This query has not been run in a tenant. The join key is the author's reading:
+//   AADRiskyAgents.Id and AADAgentRiskEvents.AgentId are both documented as agent identifiers
+//   but no page states they hold the same value. Confirm that before trusting an empty join.
+
+AADRiskyAgents
+| where TimeGenerated > ago(30d)
+| summarize arg_max(TimeGenerated, RiskLevel, RiskState, RiskDetail, IsEnabled, IsDeleted)
+    by Id, AgentDisplayName
+| where IsDeleted == false
+| join kind=leftouter (
+    AADAgentRiskEvents
+    | where TimeGenerated > ago(30d)
+    | summarize
+        Detections = make_set(RiskEventType, 25),
+        DetectionCount = count(),
+        LastDetected = max(DetectedDateTime)
+        by AgentId
+) on $left.Id == $right.AgentId
+| extend RiskWithoutDetection = isempty(LastDetected)
+| project
+    AgentDisplayName,
+    Id,
+    RiskLevel,
+    RiskState,
+    RiskDetail,
+    IsEnabled,
+    Detections,
+    DetectionCount,
+    LastDetected,
+    RiskWithoutDetection,
+    TimeGenerated
+| order by RiskLevel asc, LastDetected desc

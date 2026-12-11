@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Assessment output. Anything a run produces describes a real tenant, so it does not belong in
+# version control even when it looks harmless: agent names, resource names and correlation IDs
+# are all tenant data.
+out/
+*.run.json
+*.run.csv

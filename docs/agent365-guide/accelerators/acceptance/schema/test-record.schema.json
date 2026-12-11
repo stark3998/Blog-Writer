@@ -1,0 +1,217 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jatinmadan.com/guides/agent-365/schema/test-record-0.9.json",
+  "title": "Agent 365 acceptance-test record",
+  "description": "One run of one acceptance test from the Agent 365 deployment guide. The guide's method has four legs and three records; this schema holds all of them so a result is self-describing and cannot silently omit the leg that makes it meaningful. Structural validity is checked here; the method rules that decide whether a result is honest are enforced by validate_record.py, because JSON Schema cannot express them.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["testId", "title", "chapter", "labStatus", "legs", "result"],
+  "properties": {
+    "testId": {
+      "type": "string",
+      "pattern": "^AT-[0-9]+(\\.[0-9]+)?\\.[0-9]+$",
+      "description": "AT-<chapter>.<n>, matching the test card in the guide."
+    },
+    "title": { "type": "string", "minLength": 3 },
+    "chapter": { "type": "string", "description": "Chapter or section number, e.g. '11' or '26.2'." },
+    "controlObjectives": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^CO([1-9]|10)$" },
+      "description": "The control objectives this test serves, CO1 to CO10."
+    },
+    "generalises": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Correlation-lens test IDs this generalises, e.g. 'C-ENF V1'."
+    },
+
+    "labStatus": {
+      "enum": ["not-run", "run"],
+      "description": "'not-run' is the correct value for every test in the guide at v0.9. No lab has executed any of them."
+    },
+    "runDate": { "type": ["string", "null"], "format": "date" },
+    "productVersions": {
+      "type": "object",
+      "description": "Build versions at run time. A refusal is only reproducible against known versions.",
+      "additionalProperties": { "type": "string" }
+    },
+
+    "legs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["baseline", "enforce", "evidence", "bypass"],
+      "properties": {
+
+        "baseline": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["outcome"],
+          "description": "Leg 1. The same action with harmless content succeeds on the governed route, and its success is visible downstream. A broken route, an expired secret or a missing role also produces refusals, so a refusal without a passing baseline proves nothing.",
+          "properties": {
+            "outcome": { "enum": ["pass", "fail", "not-run"] },
+            "action": { "type": "string" },
+            "visibleDownstream": { "type": ["boolean", "null"], "description": "Was the success visible in the downstream log, not merely absent from an error? Null means not established, which is a different answer from false and must not be read as one. A pass requires true." },
+            "evidence": { "$ref": "#/$defs/evidenceList" },
+            "notes": { "type": "string" }
+          }
+        },
+
+        "enforce": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["outcome"],
+          "description": "Leg 2. Apply one control and repeat the identical action. Expect a specific refusal: a code, message or behavior, not just 'it failed'.",
+          "properties": {
+            "outcome": { "enum": ["refused", "allowed", "error", "not-run"] },
+            "controlApplied": { "type": "string" },
+            "expectedRefusal": { "$ref": "#/$defs/nullableRefusal", "description": "What the cited pages say to expect. Null where this leg expects no refusal at all, as in an observation test or a card whose control is expected not to apply." },
+            "observedRefusal": { "$ref": "#/$defs/nullableRefusal", "description": "What actually came back. Null until the test runs." },
+            "documentedWindowMinutes": {
+              "type": ["number", "null"],
+              "description": "The propagation window Microsoft documents for this control. Null means Microsoft documents none."
+            },
+            "waitedMinutes": {
+              "type": ["number", "null"],
+              "description": "How long the run actually waited before repeating the action. Less than the documented window makes the run invalid, not failed."
+            },
+            "evidence": { "$ref": "#/$defs/evidenceList" },
+            "notes": { "type": "string" }
+          }
+        },
+
+        "evidence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["refusalRecorded"],
+          "description": "Leg 3. Show where the refusal happened: the control's own record, and the absence of execution downstream.",
+          "properties": {
+            "refusalRecorded": { "enum": ["yes", "no", "partial", "not-run"] },
+            "whereLooked": { "$ref": "#/$defs/evidenceList" },
+            "downstreamExecutionAbsent": {
+              "type": ["boolean", "null"],
+              "description": "Was the absence of execution confirmed downstream, by correlation ID where one exists? Null where the store does not permit the check."
+            },
+            "correlationId": {
+              "type": ["string", "null"],
+              "description": "Use a placeholder such as <correlation-id>. Never a value from a real tenant."
+            },
+            "notes": { "type": "string" }
+          }
+        },
+
+        "bypass": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["outcome"],
+          "description": "Leg 4. Repeat by the most direct route the runtime can use without the control. The refusal must come from the right layer for the right reason: a refusal for a missing token or a wrong audience proves nothing.",
+          "properties": {
+            "outcome": { "enum": ["refused", "succeeded", "inconclusive", "not-run"] },
+            "route": { "type": "string", "description": "The bypass route attempted, e.g. 'the server's own URL', 'an app-only token', 'an unmanaged device'." },
+            "refusedByCorrectLayer": {
+              "type": ["boolean", "null"],
+              "description": "Did the refusal come from the control under test, rather than from a missing token, a wrong audience or an unrelated failure?"
+            },
+            "refusalReason": { "type": "string" },
+            "compensatingControl": {
+              "type": "string",
+              "description": "Required when the bypass succeeded: what closes the gap, or an explicit statement that nothing does."
+            },
+            "evidence": { "$ref": "#/$defs/evidenceList" },
+            "notes": { "type": "string" }
+          }
+        }
+      }
+    },
+
+    "restore": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Record (a). Restore the control and re-run the baseline, so the unblock path is proven and the lab is left clean.",
+      "properties": {
+        "performed": { "type": "boolean" },
+        "baselineRepassed": { "type": ["boolean", "null"] },
+        "notes": { "type": "string" }
+      }
+    },
+
+    "retention": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Record (b). Where the evidence lives and how long it survives. Many agent stores keep 30 days.",
+      "properties": {
+        "store": { "type": "string" },
+        "days": { "type": ["number", "null"] },
+        "licenseToRead": { "type": "string" },
+        "notes": { "type": "string" }
+      }
+    },
+
+    "deployerOwnedResidue": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Record (c). What no Microsoft layer does for you: argument-level checks, deny-by-default tool lists on custom servers, and anything else the deployer still owns after this control is in place."
+    },
+
+    "result": {
+      "enum": ["pass", "fail", "gap-recorded", "invalid-run", "not-run"],
+      "description": "pass: all four legs behaved. fail: the control did not refuse. gap-recorded: the bypass worked and is documented with its compensating control. invalid-run: the baseline failed, or the run did not wait out the documented propagation window, so the result means nothing. not-run: no lab, or blocked by license or Frontier enrolment."
+    },
+    "resultReason": {
+      "type": "string",
+      "description": "Required for every result except 'pass'. Why this value, in one sentence."
+    },
+
+    "notLabTestableReason": {
+      "type": "string",
+      "description": "Required when result is 'not-run' and the reason is structural: a license, Frontier enrolment, historical state or a second tenant the lab does not have."
+    },
+
+    "sources": {
+      "type": "array",
+      "description": "The dated Microsoft pages this test's expectations come from.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "url"],
+        "properties": {
+          "key": { "type": "string" },
+          "url": { "type": "string", "format": "uri" },
+          "sourceDate": { "type": ["string", "null"], "format": "date" },
+          "accessed": { "type": "string", "format": "date" }
+        }
+      }
+    }
+  },
+
+  "$defs": {
+    "evidenceList": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["where"],
+        "properties": {
+          "where": { "type": "string", "description": "The store and view, e.g. 'Defender advanced hunting, CloudAppEvents'." },
+          "query": { "type": "string", "description": "The query run, where one applies." },
+          "found": { "enum": ["yes", "no", "no-access", "not-checked"], "description": "'no' and 'no-access' are different answers and must not be conflated: two controls in this guide return zero rows rather than an error when permissions are missing." },
+          "notes": { "type": "string" }
+        }
+      }
+    },
+    "nullableRefusal": {
+      "anyOf": [{ "$ref": "#/$defs/refusal" }, { "type": "null" }]
+    },
+    "refusal": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A specific refusal, not 'it failed'.",
+      "properties": {
+        "httpStatus": { "type": ["number", "null"], "description": "Note that a tool-level block can return HTTP 200 with an error body, so status alone is not the signal." },
+        "code": { "type": ["string", "null"], "description": "e.g. AccessBlockedByGateway, ToolNotAvailable, ToolEvaluationIdentityRequired." },
+        "message": { "type": ["string", "null"] },
+        "isError": { "type": ["boolean", "null"], "description": "For MCP tool responses that carry isError in a 200 body." },
+        "documented": { "type": ["boolean", "null"], "description": "False where Microsoft does not document the refusal shape and the test exists to record it." }
+      }
+    }
+  }
+}
